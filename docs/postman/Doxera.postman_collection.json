@@ -1,0 +1,562 @@
+{
+  "info": {
+    "name": "Doxera — kontrak rancangan v1.0",
+    "description": "Contoh request rancangan, belum ada API yang berjalan. Gunakan Doxera Local dengan akun sintetis. Keterangan milestone ada di deskripsi request. Verifikasi route, DTO, dan respons terhadap Swagger saat API tersedia.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{access_token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "item": [
+    {
+      "name": "Identitas",
+      "item": [
+        {
+          "name": "Login",
+          "request": {
+            "method": "POST",
+            "url": "{{api_base}}/auth/login",
+            "description": "Gunakan password akun fixture (nilai SEED_DEMO_PASSWORD). Salin token ke environment lokal. Gagal berulang untuk kombinasi IP dan email memberi 429 LOGIN_RATE_LIMITED.",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Refresh",
+          "request": {
+            "method": "POST",
+            "url": "{{api_base}}/auth/refresh",
+            "description": "Rotasi session. Ganti token lama dengan token dari respons.",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refresh_token\": \"{{refresh_token}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Logout",
+          "request": {
+            "method": "POST",
+            "url": "{{api_base}}/auth/logout",
+            "description": "Cabut sesi dari sid pada bearer access token. Tanpa body. Target 204. Setelah itu access token yang sama memberi 401 pada request berikutnya."
+          }
+        },
+        {
+          "name": "Profil",
+          "request": {
+            "method": "GET",
+            "url": "{{api_base}}/me",
+            "description": "Baca profil dan ID actor."
+          }
+        },
+        {
+          "name": "Departemen",
+          "request": {
+            "method": "GET",
+            "url": "{{api_base}}/departments",
+            "description": "Daftar departemen sesuai policy."
+          }
+        },
+        {
+          "name": "Daftar user",
+          "request": {
+            "method": "GET",
+            "url": "{{api_base}}/users",
+            "description": "Memerlukan users.read. Tersedia mulai M02."
+          }
+        },
+        {
+          "name": "Cari approver yang memenuhi syarat",
+          "request": {
+            "method": "GET",
+            "url": "{{api_base}}/users?eligible_approvers=true",
+            "description": "Memerlukan approvals.submit. Pilih id approver dari daftar satu departemen."
+          }
+        },
+        {
+          "name": "Reset password user (admin)",
+          "request": {
+            "method": "POST",
+            "url": "{{api_base}}/users/{{user_id}}/password-reset",
+            "description": "Memerlukan users.manage. Target 204. Mencabut semua sesi dan menolak JWT lama user. Password 12-128 karakter dan tidak sama dengan email. M01.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"new_password\": \"{{new_password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Buat user",
+          "request": {
+            "method": "POST",
+            "url": "{{api_base}}/users",
+            "description": "Memerlukan users.manage. Tersedia mulai M02. Password mengikuti kebijakan 12-128 karakter. DTO contoh, konfirmasi setelah implementasi.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{user_email}}\",\n  \"full_name\": \"User Demo\",\n  \"password\": \"{{user_password}}\",\n  \"department_id\": \"{{department_id}}\",\n  \"role_codes\": [\n    \"CONTRIBUTOR\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Ubah user",
+          "request": {
+            "method": "PATCH",
+            "url": "{{api_base}}/users/{{user_id}}",
+            "description": "Memerlukan users.manage. DTO contoh, konfirmasi setelah implementasi.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"full_name\": \"User Demo Updated\",\n  \"is_active\": true,\n  \"role_codes\": [\n    \"CONTRIBUTOR\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Folder",
+      "description": "Mulai M02. Kedalaman maksimal 5 level. Pemindahan folder ada di backlog.",
+      "item": [
+        {
+          "name": "Daftar folder",
+          "request": {
+            "method": "GET",
+            "url": "{{api_base}}/folders",
+            "description": "List atau tree di dalam scope."
+          }
+        },
+        {
+          "name": "Buat folder",
+          "request": {
+            "method": "POST",
+            "url": "{{api_base}}/folders",
+            "description": "Buat folder root. Konfirmasi DTO terhadap Swagger.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Contracts\",\n  \"parent_id\": null\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Detail folder",
+          "request": {
+            "method": "GET",
+            "url": "{{api_base}}/folders/{{folder_id}}",
+            "description": "Baca folder yang terlihat."
+          }
+        },
+        {
+          "name": "Rename folder",
+          "request": {
+            "method": "PATCH",
+            "url": "{{api_base}}/folders/{{folder_id}}",
+            "description": "Ganti nama folder. Konfirmasi DTO terhadap Swagger.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Vendor Contracts\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Soft delete folder",
+          "request": {
+            "method": "DELETE",
+            "url": "{{api_base}}/folders/{{folder_id}}",
+            "description": "Folder harus kosong dari dokumen dan subfolder aktif."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Dokumen",
+      "item": [
+        {
+          "name": "Upload dokumen",
+          "request": {
+            "method": "POST",
+            "url": "{{api_base}}/documents",
+            "header": [
+              { "key": "Idempotency-Key", "value": "{{upload_idempotency_key}}" }
+            ],
+            "description": "Pilih PDF lokal. Target 201 dengan v1 DRAFT. Pada M01 jangan kirim folder_id. Aktifkan folder_id mulai M02.",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": []
+                },
+                {
+                  "key": "title",
+                  "value": "Vendor Contract 2026",
+                  "type": "text"
+                },
+                {
+                  "key": "description",
+                  "value": "Synthetic demo contract",
+                  "type": "text"
+                },
+                {
+                  "key": "category",
+                  "value": "CONTRACT",
+                  "type": "text"
+                },
+                {
+                  "key": "metadata",
+                  "value": "{\"vendor\":\"PT Contoh\",\"region\":\"Jakarta\"}",
+                  "type": "text"
+                },
+                {
+                  "key": "folder_id",
+                  "value": "{{folder_id}}",
+                  "type": "text",
+                  "disabled": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Cari dokumen",
+          "request": {
+            "method": "GET",
+            "url": "{{api_base}}/documents?category=CONTRACT&metadata_key=region&metadata_value=Jakarta&page=1&limit=20",
+            "description": "Hasil, filter, dan pagination mengikuti proyeksi current atau published. Versi yang sudah diajukan memakai snapshot review. M01 hanya pagination dan scope. Filter dan search mulai M03."
+          }
+        },
+        {
+          "name": "Detail dokumen",
+          "request": {
+            "method": "GET",
+            "url": "{{api_base}}/documents/{{document_id}}",
+            "description": "Baca versi yang terlihat. Dokumen yang tidak ada atau tidak terlihat memberi 404 DOCUMENT_NOT_FOUND."
+          }
+        },
+        {
+          "name": "Ubah metadata",
+          "request": {
+            "method": "PATCH",
+            "url": "{{api_base}}/documents/{{document_id}}",
+            "description": "Edit current DRAFT dengan version_id dan draft_revision dari detail. Pasangan yang stale memberi 409 VERSION_CONFLICT.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"version_id\": \"{{version_id}}\",\n  \"draft_revision\": {{draft_revision}},\n  \"title\": \"Vendor Contract 2026\",\n  \"description\": \"Renewal agreement\",\n  \"metadata\": {\n    \"vendor\": \"PT Contoh\",\n    \"region\": \"Jakarta\",\n    \"contract_no\": \"CTR-001\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Soft delete dokumen",
+          "request": {
+            "method": "DELETE",
+            "url": "{{api_base}}/documents/{{document_id}}",
+            "description": "Gunakan dokumen fixture dengan akun yang diizinkan. Target terlihat tetapi tindakan dilarang memberi 403, target tidak terlihat atau hilang memberi 404."
+          }
+        },
+        {
+          "name": "Upload revisi",
+          "request": {
+            "method": "POST",
+            "url": "{{api_base}}/documents/{{document_id}}/versions",
+            "header": [
+              { "key": "Idempotency-Key", "value": "{{upload_idempotency_key}}" }
+            ],
+            "description": "Pilih PDF revisi. Mulai M02. Diizinkan saat current DRAFT (draft lama tetap DRAFT di riwayat). Current pending menghasilkan 409 DOCUMENT_PENDING_APPROVAL.",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": []
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Riwayat versi",
+          "request": {
+            "method": "GET",
+            "url": "{{api_base}}/documents/{{document_id}}/versions",
+            "description": "Baca versi yang terlihat oleh actor."
+          }
+        },
+        {
+          "name": "Download published",
+          "request": {
+            "method": "GET",
+            "url": "{{api_base}}/documents/{{document_id}}/download",
+            "description": "Memerlukan documents.download. Unduh versi approved terakhir. Target hilang atau tidak terlihat memberi 404. Target terlihat tetapi tindakan dilarang memberi 403. Jika actor berizin dan belum ada versi published, target 409 DOCUMENT_NOT_PUBLISHED."
+          }
+        },
+        {
+          "name": "Download versi tertentu",
+          "request": {
+            "method": "GET",
+            "url": "{{api_base}}/documents/{{document_id}}/versions/{{version_no}}/download",
+            "description": "Versi yang tidak ada atau tidak terlihat memberi 404 DOCUMENT_NOT_FOUND. Jika versi terlihat tetapi unduh dilarang, target 403."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Persetujuan",
+      "item": [
+        {
+          "name": "Ajukan draft",
+          "request": {
+            "method": "POST",
+            "url": "{{api_base}}/documents/{{document_id}}/submit",
+            "description": "Pilih approver aktif satu departemen yang berbeda dari pengaju, owner, dan pembuat versi. Kirim revision dari respons draft yang sudah ditinjau.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"version_id\": \"{{version_id}}\",\n  \"draft_revision\": {{draft_revision}},\n  \"approver_id\": \"{{approver_id}}\",\n  \"message\": \"Mohon review kontrak.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Tugas approval",
+          "request": {
+            "method": "GET",
+            "url": "{{api_base}}/approvals/tasks",
+            "description": "Gunakan token approver yang ditugaskan. Tinjau review_snapshot dan versi file pada task."
+          }
+        },
+        {
+          "name": "Riwayat approval",
+          "request": {
+            "method": "GET",
+            "url": "{{api_base}}/documents/{{document_id}}/approvals",
+            "description": "Baca riwayat approval yang terlihat oleh actor. Pihak tak berhak mendapat 404 NOT_FOUND. Mulai M02."
+          }
+        },
+        {
+          "name": "Approve",
+          "request": {
+            "method": "POST",
+            "url": "{{api_base}}/approvals/{{approval_id}}/approve",
+            "description": "Setujui sebagai assigned approver. Keputusan kedua menghasilkan 409. Pihak terlihat yang bukan approver ditugaskan mendapat 403 APPROVAL_NOT_ASSIGNED, pihak tak terlihat 404."
+          }
+        },
+        {
+          "name": "Reject",
+          "request": {
+            "method": "POST",
+            "url": "{{api_base}}/approvals/{{approval_id}}/reject",
+            "description": "Tolak sebagai assigned approver. Published terakhir tetap tersedia.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"Nomor kontrak tidak sesuai.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Cancel",
+          "request": {
+            "method": "POST",
+            "url": "{{api_base}}/approvals/{{approval_id}}/cancel",
+            "description": "Batalkan approval pending sebagai pengaju atau pengelola berizin. Versi kembali DRAFT. Mulai M02.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"Approver tidak lagi tersedia.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Audit",
+      "item": [
+        {
+          "name": "Audit dokumen",
+          "request": {
+            "method": "GET",
+            "url": "{{api_base}}/documents/{{document_id}}/audits",
+            "description": "Memerlukan izin audit dan scope dokumen."
+          }
+        },
+        {
+          "name": "Audit global",
+          "request": {
+            "method": "GET",
+            "url": "{{api_base}}/audit-logs",
+            "description": "Gunakan akun admin berizin."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Sistem",
+      "item": [
+        {
+          "name": "Liveness",
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/health/live",
+            "description": "Periksa proses API.",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Readiness",
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/health/ready",
+            "description": "Periksa PostgreSQL dan MinIO.",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Swagger UI",
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/swagger/index.html",
+            "description": "Akses bila UI diaktifkan. Periksa kebijakan akses lingkungan.",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
