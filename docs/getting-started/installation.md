@@ -1,6 +1,6 @@
 # Instalasi lokal
 
-> **Status:** rencana, belum dapat dijalankan. Workspace ini belum memiliki kode, `compose.yaml`, `Dockerfile`, atau migrasi. Langkah di bawah adalah target untuk M01 dan diverifikasi setelah implementasi tersedia. Lihat [paket kerja](../ai/implementation-plan.md).
+> **Status:** rencana, belum dapat dijalankan. Workspace ini belum memiliki kode, `compose.yaml`, `Dockerfile`, atau migrasi. Langkah di bawah adalah target untuk M01 dan diverifikasi setelah implementasi tersedia. Lihat [paket kerja](../../ROADMAP.md#paket-kerja).
 
 ## Persyaratan (target)
 

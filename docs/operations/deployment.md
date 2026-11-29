@@ -11,7 +11,19 @@
 - Throttle login, slot upload, dan staging dihitung per instance. Dengan lebih dari satu instance, batas efektifnya dikali jumlah instance.
 - Pantau ukuran tabel `audit_logs` dan `upload_receipts`. Keduanya hanya bertambah pada v1.0. Receipt tidak boleh dipurge dan akun API tidak boleh menghapus audit, jadi retention dan partisi dikerjakan manual oleh operator sampai [M07](../post-mvp.md).
 - Upstream MinIO tidak lagi dipelihara dan hanya mendistribusikan source. Bangun server dari tag source yang dipin dan jadwalkan peninjauan. Akses storage lewat SDK S3 agar backend S3-compatible lain dapat menggantikannya (lihat ADR-003 di [catatan keputusan](../ai/decisions.md)).
-- Pada Compose, jalankan `init-db-role` sebelum migrasi. Tunggu `migrate` dan `init-bucket` sukses sebelum menyalakan API. Arahkan health probe ke `/health/live` dan readiness probe ke `/health/ready`. Gunakan graceful shutdown untuk memberi waktu pada request yang sedang berjalan.
+- Pada Compose, jalankan `init-db-role` sebelum migrasi. Tunggu `migrate` dan `init-bucket` sukses sebelum menyalakan API. Arahkan health probe ke `/health/live` dan readiness probe ke `/health/ready`. Saat SIGTERM, API menurunkan readiness ke `503` lalu menunggu request in-flight sampai `HTTP_SHUTDOWN_TIMEOUT`. Beri jeda terminasi orchestrator sedikit lebih panjang dari nilai itu.
+- Jalankan image API sebagai user non-root dengan filesystem root read-only dan `tmpfs` untuk direktori staging. Ukuran `tmpfs` minimal `MAX_CONCURRENT_UPLOADS` kali `MAX_UPLOAD_BYTES`.
+
+## Keamanan operasional
+
+- Ambil kredensial dari pengelola secret atau deployment secret, bukan dari `.env` yang di-commit. Rotasi `JWT_ACCESS_SECRET` membuat semua access token lama tidak valid.
+- Gunakan identitas database dan storage dengan hak minimum. Akun API hanya boleh `INSERT` dan `SELECT` pada `audit_logs`.
+- Gunakan HTTPS. Isi `TRUSTED_PROXIES` hanya dengan alamat reverse proxy Anda, karena nilai itu menentukan IP yang dipakai throttle login dan audit. Batasi CORS dengan allowlist.
+- Batasi akses Swagger UI dan `/metrics` ke jaringan internal.
+- Baseline v1.0 memvalidasi tipe dan konten file, tetapi belum memindai antivirus. Gunakan file sintetis untuk demo dan fixture.
+- Perlakukan log, audit, dan backup database serta object storage sebagai data internal. Token, password, isi file, dan metadata sensitif tidak boleh masuk log.
+
+Kontrol yang direncanakan dan risikonya ada di [threat model](../../SYSTEM_DESIGN.md#16-security-threats-dan-mitigations). Lihat [pelaporan keamanan](../../SECURITY.md) untuk kanal pelaporan.
 
 ## Pembaruan versi
 
@@ -26,4 +38,4 @@ Backup PostgreSQL serta object MinIO. Catat waktu atau titik pemulihan keduanya.
 
 Uji restore pada instalasi terisolasi. Periksa referensi database yang kehilangan object, object yang belum direferensikan, dan checksum pada sampel file. Jalankan pemeriksaan pengunduhan published version dan audit. Reconciliation M03 melaporkan kandidat secara read-only. Untuk `UPLOAD_COMMIT_UNKNOWN`, periksa PostgreSQL primary dengan upload receipt, `version_id`, `object_key`, dan korelasi request. Jangan purge berdasarkan umur atau satu hasil lookup kosong. Prosedur operasi harus memastikan upload/commit selesai dan tidak ada referensi sebelum menghapus object. Soft delete menjaga riwayat dan belum menetapkan kebijakan purge.
 
-Rujuk [konfigurasi](../reference/configuration.md), [konsistensi penyimpanan](../reference/database.md), dan [keamanan](security.md).
+Rujuk [konfigurasi](../reference/configuration.md), [konsistensi penyimpanan](../reference/database.md), dan [keamanan operasional](#keamanan-operasional).

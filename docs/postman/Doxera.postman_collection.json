@@ -312,7 +312,7 @@
           "request": {
             "method": "GET",
             "url": "{{api_base}}/documents?category=CONTRACT&metadata_key=region&metadata_value=Jakarta&page=1&limit=20",
-            "description": "Hasil, filter, dan pagination mengikuti proyeksi current atau published. Versi yang sudah diajukan memakai snapshot review. M01 hanya pagination dan scope. Filter dan search mulai M03."
+            "description": "Hasil, filter, dan pagination mengikuti proyeksi current atau published. Judul dan metadata dibaca dari versi yang terpilih. Metadata dicocokkan persis. M01 hanya pagination dan scope. Filter dan search mulai M03."
           }
         },
         {

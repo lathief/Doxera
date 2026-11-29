@@ -14,4 +14,4 @@ Sertakan versi atau revisi yang diperiksa, komponen terdampak, dampak, dan langk
 
 Kebijakan versi yang didukung ditetapkan saat rilis v1.0.0. Sampai itu, perbaikan keamanan hanya berlaku pada cabang utama.
 
-Lihat [keamanan operasional](docs/operations/security.md) dan [threat model](SYSTEM_DESIGN.md#16-security-threats-dan-mitigations) untuk kontrol yang direncanakan.
+Lihat [keamanan operasional](docs/operations/deployment.md#keamanan-operasional) dan [threat model](SYSTEM_DESIGN.md#16-security-threats-dan-mitigations) untuk kontrol yang direncanakan.

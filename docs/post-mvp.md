@@ -22,4 +22,5 @@ Fitur berikut sempat dipertimbangkan untuk v1.0 dan dipindahkan ke backlog agar 
 | Revisi metadata tanpa file baru | Perlu mengubah aturan `object_key` unik per versi atau menyimpan metadata per versi. Di v1.0 perubahan metadata versi yang sudah diputuskan hanya lewat upload file baru |
 | Status draft yang tergantikan | Draft lama tetap `DRAFT` di riwayat setelah upload revisi. Status `SUPERSEDED` dapat ditambahkan bila riwayat terlalu membingungkan |
 | Throttle login lintas instance | Throttle v1.0 hanya di memori per instance. Versi bersama dapat memakai PostgreSQL atau Redis |
-| Backend S3 pengganti MinIO | Compose default memakai backend lain dan MinIO menjadi opsi, dengan konfigurasi `S3_*` menggantikan `MINIO_*` |
+| Ganti nama konfigurasi storage | Backend Compose dipilih di M01 (ADR-003). Mengganti nama `MINIO_*` menjadi `S3_*` ditunda agar tidak mengubah kontrak konfigurasi di tengah v1.0 |
+| `Idempotency-Key` opsional dan purge receipt | Melonggarkan retry dan menghapus receipt setelah TTL mengurangi gesekan dan pertumbuhan tabel, tetapi mengubah jaminan bahwa retry selalu kembali ke hasil awal |

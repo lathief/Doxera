@@ -8,7 +8,7 @@ Doxera dirancang sebagai backend self-hosted untuk pengelolaan dokumen dan perse
 
 - Login dengan throttle, rotasi refresh token, logout yang langsung efektif, RBAC, dan pembatasan akses berdasarkan departemen. Admin dapat menonaktifkan user dan mereset password.
 - Folder (kedalaman maksimal 5), metadata, pencarian dan pagination, serta riwayat versi biner yang immutable.
-- Persetujuan satu tahap atas snapshot metadata dan versi file oleh approver yang ditugaskan. Pengguna berizin tetap dapat mengunduh versi approved terakhir selama revisi berjalan.
+- Persetujuan satu tahap oleh approver yang ditugaskan, atas versi yang dibekukan saat diajukan (file beserta judul dan metadatanya). Pengguna berizin tetap dapat mengunduh versi approved terakhir selama revisi berjalan.
 - Unduhan melalui API dan audit aktivitas sensitif. Audit mutasi disimpan bersama perubahan domain dalam transaksi PostgreSQL.
 
 ```mermaid
@@ -27,7 +27,7 @@ flowchart LR
 | Rencana instalasi dan skenario demo (target) | [Instalasi](docs/getting-started/installation.md) dan [panduan cepat](docs/getting-started/quickstart.md) |
 | Mengintegrasikan API | [Referensi HTTP](docs/reference/api.md) dan [Postman](docs/postman/README.md) |
 | Memahami versi dan persetujuan | [Versi dokumen](docs/guides/document-versioning.md) dan [alur persetujuan](docs/guides/approval-workflow.md) |
-| Menjalankan instalasi | [Deployment](docs/operations/deployment.md), [pemantauan](docs/operations/monitoring.md), dan [keamanan operasional](docs/operations/security.md) |
+| Menjalankan instalasi | [Deployment](docs/operations/deployment.md), [pemantauan](docs/operations/monitoring.md), dan [keamanan operasional](docs/operations/deployment.md#keamanan-operasional) |
 | Mengimplementasikan rancangan | [Desain sistem](SYSTEM_DESIGN.md), [roadmap](ROADMAP.md), dan [panduan agent](AGENTS.md) |
 
 ## Batasan v1.0

@@ -5,9 +5,10 @@
 | Perubahan | Verifikasi |
 | --- | --- |
 | Go | `gofmt` pada file yang berubah, `go vet ./...`, `go test ./...`, dan `go build ./cmd/api` saat module tersedia |
-| PostgreSQL dan MinIO | `make test-integration` saat target tersedia. Pakai database, bucket privat, dan fixture disposable |
+| PostgreSQL dan MinIO | `make test-integration` dengan `testcontainers-go`. Setiap suite memakai database, bucket privat, dan fixture sendiri |
 | Race | `go test -race ./...` pada platform yang mendukung. Gunakan barrier atau transaksi terkontrol untuk race bisnis |
-| REST dan rilis | Periksa route Gin terhadap Swagger dan Postman, lalu jalankan [panduan cepat](../getting-started/quickstart.md) pada instalasi bersih |
+| REST dan rilis | `make openapi-check` mencocokkan route Gin dengan `api/openapi.yaml`. Postman diturunkan dari spec. Jalankan [panduan cepat](../getting-started/quickstart.md) pada instalasi bersih |
+| Keamanan dependensi | `govulncheck ./...` dan scan image di CI |
 
 ## Kasus utama
 
@@ -25,6 +26,7 @@
 | Cabut seluruh kredensial | Login dari dua sesi, nonaktifkan/aktifkan kembali akun atau reset password. Uji refresh yang berlomba dengan pencabutan | Semua access dan refresh token lama ditolak setelah pencabutan. Login baru memakai versi autentikasi baru |
 | Rotasi refresh | Refresh token yang sama secara serial dan concurrent. Uji actor nonaktif | Token lama ditolak setelah rotasi; satu refresh concurrent berlaku; `sid` dan expiry sesi tetap |
 | Logout efektif langsung | Login, logout, lalu pakai access token lama pada endpoint terlindungi. Login kedua dari sesi lain | Access token dari sesi yang dicabut memberi `401` pada request berikutnya. Sesi lain tetap valid |
+| Hardening login | Login dengan email tidak ada, password salah, dan akun nonaktif. Kirim login serentak melebihi `AUTH_HASH_CONCURRENCY`. Kirim JWT ber-`alg` `none` atau RS256, dan jalankan startup dengan secret kurang dari 32 byte | Ketiga kasus pertama memberi `401 INVALID_CREDENTIALS` identik dengan waktu respons sebanding. Login berlebih menunggu atau mendapat `503 SERVICE_BUSY` tanpa kehabisan memori. JWT selain HS256 memberi `401`. Startup gagal dengan pesan jelas |
 | Throttle login | Kirim `LOGIN_MAX_ATTEMPTS` login gagal untuk satu kombinasi IP dan email, lalu satu lagi. Ulangi dengan email berbeda dan dengan login sukses | Percobaan melebihi batas memberi `429 LOGIN_RATE_LIMITED` tanpa memeriksa password. Kombinasi lain tidak terpengaruh. Login sukses mereset hitungan. Event gagal tercatat |
 | Reset password admin | Admin memanggil `POST /users/:id/password-reset`. Coba juga tanpa `users.manage`, password pendek, dan password sama dengan email | `204`, semua sesi dan JWT lama user ditolak, login memakai password baru, audit `USER_PASSWORD_RESET` tanpa password. Yang lain `403` atau `400` |
 | Seed aman | Jalankan seed tanpa `SEED_*`, dengan password pendek, dan dengan `APP_ENV` selain `development` | Seed keluar nonnol dan tidak membuat akun jika nilai kosong atau invalid. Di luar development tidak ada akun demo. Dua approver per departemen demo ada saat development. Tidak ada password default di repo |
@@ -44,15 +46,18 @@
 | Approval scope | Uji pengaju sendiri, lintas departemen, approver nonaktif, non-assigned, dan reject tanpa alasan | Mutasi invalid ditolak. State dan audit keputusan valid tetap konsisten |
 | Review independen | Editor mengajukan versi milik owner atau pembuat file yang memiliki izin review. Seed request pending untuk menguji guard keputusan | Submit, approve, dan reject menolak identitas terlarang sebelum menulis state atau audit sukses |
 | PATCH metadata bersaing | Dua editor membaca versi/revision sama lalu mengubah judul | Satu PATCH commit dan menaikkan revision. PATCH kedua mendapat `409 VERSION_CONFLICT` tanpa mengubah metadata atau audit sukses |
-| Revision stale | Ambil versi dan revision, lakukan PATCH efektif tanpa mengganti versi, lalu submit pasangan lama. Uji ulang setelah cancel | `409 VERSION_CONFLICT` untuk pasangan stale. Pasangan baru membuat snapshot dari metadata yang ditinjau |
+| Revision stale | Ambil versi dan revision, lakukan PATCH efektif tanpa mengganti versi, lalu submit pasangan lama. Uji ulang setelah cancel | `409 VERSION_CONFLICT` untuk pasangan stale. Pasangan baru membekukan versi dengan isi yang ditinjau |
 | Submit dan delete | Baca v1, upload v2, submit ID v1. Jalankan submit dan delete pada dokumen lain secara serentak | Submit stale memberi `409 VERSION_CONFLICT` tanpa audit sukses. Jika submit menang, delete memberi `409 DOCUMENT_PENDING_APPROVAL`. Jika delete menang, submit ditolak |
 | Approval concurrent | Jalankan approve/reject untuk request pending yang sama melalui barrier | Satu keputusan commit, satu `409`, dan satu audit keputusan |
 | Cancel approval dan akses | Nonaktifkan approver, lalu cancel sebagai pengaju atau pengelola yang berizin. Uji cancel tanpa izin, akses draft oleh approver lama, dan re-submit | Request `CANCELLED`, versi kembali `DRAFT`, published tetap sama, dan hanya satu audit cancel. Approver lama kehilangan akses dari assignment yang dibatalkan |
 | Cancel vs keputusan | Jalankan cancel bersamaan dengan approve lalu reject pada fixture terpisah | Satu transaksi menang. Operasi kedua mendapat `409`, dan hanya satu event keputusan tersimpan |
-| Snapshot published | Submit v1 dengan judul awal, coba PATCH saat pending, approve, upload v2 dan ubah judul draft. Uji PATCH bersamaan dengan submit serta cancel dan submit ulang | PATCH saat pending ditolak. Snapshot sesuai nilai yang commit sebelum submit. Viewer tetap melihat dan mencari judul serta metadata v1 sampai revisi disetujui. Snapshot request cancel tetap sama |
+| Isi published per versi | Submit v1 dengan judul awal, coba PATCH saat pending, approve, upload v2 dan ubah judul draft. Uji PATCH bersamaan dengan submit, serta cancel lalu submit ulang | PATCH saat pending ditolak. Isi v1 sesuai nilai yang commit sebelum submit. Viewer tetap melihat dan mencari judul serta metadata v1 sampai revisi disetujui. Edit draft v2 tidak mengubah baris v1. Cancel membuka kembali baris versi yang sama untuk diedit |
 | Pointer published | Approve v1, upload v2, reject v2, lalu approve v3 | Published tetap v1 selama revisi v2. Setelah approve v3, unduhan default memberi v3 |
 | Assignment historis | Approver menolak v1, lalu uploader membuat v2 tanpa menugaskan approver lama. Ulangi untuk assignment lama yang dibatalkan | Saat published kosong, detail/list menyembunyikan dokumen dari approver lama. Riwayat dan unduhan eksplisit hanya mengembalikan v1 untuk assignment non-cancel dengan izin aktif |
 | Query plan | Jalankan `EXPLAIN (ANALYZE, BUFFERS)` untuk list, search, count dan riwayat pada distribusi departemen representatif | Catat query plan dan latency sebelum menambah indeks. Uji pemakaian indeks unik untuk riwayat versi per dokumen |
+| ZIP bomb DOCX | Unggah DOCX kecil yang mengembang melebihi 100 MiB atau berisi lebih dari 1.000 entri | Upload ditolak `415 UNSUPPORTED_FILE_TYPE` sebelum PutObject, tanpa memori atau disk staging melonjak |
+| Graceful shutdown | Kirim SIGTERM saat ada request biasa, upload, dan unduhan streaming aktif | Readiness langsung `503`. Request biasa selesai. Transfer yang melewati `HTTP_SHUTDOWN_TIMEOUT` diputus dan tercatat. Proses keluar `0` |
+| Request ID | Kirim request dengan dan tanpa `X-Request-ID`, termasuk nilai lebih dari 100 karakter | Respons dan audit memuat ID yang sama. Nilai invalid diganti ID buatan server |
 | Migrasi dan pemulihan | Jalankan migrasi pada database kosong. Restore database dan MinIO pada lingkungan terpisah | Constraint aktif, referensi object dan checksum sampel cocok, liveness/readiness sehat |
 | Audit download | Uji akses ditolak, gagal baca awal, insert audit gagal saat MinIO sehat, commit audit belum terkonfirmasi, dan download valid pada kedua endpoint | Akses ditolak atau gagal baca awal tidak mencatat `STARTED`. Gagal audit menghasilkan `503 AUDIT_UNAVAILABLE` dan menutup stream tanpa header unduhan atau byte file. Download valid memulai respons setelah commit audit dan mempertahankan byte file |
 
@@ -60,8 +65,8 @@
 
 | Milestone | Kasus |
 | --- | --- |
-| M01 | Bootstrap dan upgrade 000001, izin database runtime, health probe, kode dan receipt upload, direktori approver, audit mutasi (dokumen, submit, approve, reject, user), error akses dan status download, scope dan visibilitas (list/detail/download), freshness actor, cabut seluruh kredensial, rotasi refresh, refresh vs logout, logout efektif langsung, throttle login, reset password admin, seed aman, permission unduh, batas upload, staging concurrent, validasi konten upload, gangguan storage, insert dokumen dengan FK ditunda, review independen, approval concurrent (approve vs reject), audit download |
-| M02 | Folder race, kedalaman folder, revisi concurrent, upload saat draft, PATCH metadata bersaing, revision stale, submit dan delete, cancel approval dan akses, cancel vs keputusan, snapshot published, pointer published, assignment historis, visibilitas approval, batasan metadata versi diputuskan |
+| M01 | Bootstrap dan upgrade 000001, izin database runtime, health probe, kode dan receipt upload, direktori approver, audit mutasi (dokumen, submit, approve, reject, user), error akses dan status download, scope dan visibilitas (list/detail/download), freshness actor, cabut seluruh kredensial, rotasi refresh, refresh vs logout, logout efektif langsung, hardening login, throttle login, ZIP bomb DOCX, graceful shutdown, request ID, reset password admin, seed aman, permission unduh, batas upload, staging concurrent, validasi konten upload, gangguan storage, insert dokumen dengan FK ditunda, review independen, approval concurrent (approve vs reject), audit download |
+| M02 | Folder race, kedalaman folder, revisi concurrent, upload saat draft, PATCH metadata bersaing, revision stale, submit dan delete, cancel approval dan akses, cancel vs keputusan, isi published per versi, pointer published, assignment historis, visibilitas approval, batasan metadata versi diputuskan |
 | M03 | Query plan, migrasi dan pemulihan (restore), reconciliation, scope search |
 | M04 | Quickstart dari lingkungan bersih dan sinkronisasi artefak API |
 

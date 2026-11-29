@@ -10,7 +10,7 @@ Buat folder melalui `POST /api/v1/folders`. Contoh DTO berikut masih perlu dikon
 {"name":"Contracts","parent_id":null}
 ```
 
-Untuk menyimpan dokumen pada folder, gunakan UUID folder yang terlihat oleh actor sebagai field multipart `folder_id`. `category` adalah field tetap. `metadata` saat upload berupa pasangan key/value dalam teks JSON, sedangkan pada PATCH JSON dikirim sebagai objek. Sertakan `version_id` dari `latest_version_id` dan `draft_revision` dari respons detail current draft yang Anda edit.
+Untuk menyimpan dokumen pada folder, gunakan UUID folder yang terlihat oleh actor sebagai field multipart `folder_id`. Folder melekat pada dokumen, sedangkan judul, deskripsi, `category`, dan `metadata` melekat pada setiap versi. `metadata` saat upload berupa objek key/value dalam teks JSON, sedangkan pada PATCH JSON dikirim sebagai objek. Sertakan `version_id` dari `latest_version_id` dan `draft_revision` dari respons detail current draft yang Anda edit.
 
 ```json
 {
@@ -26,4 +26,4 @@ Untuk menyimpan dokumen pada folder, gunakan UUID folder yang terlihat oleh acto
 }
 ```
 
-Gunakan key stabil dan nilai string. Batas panjang, jumlah metadata, dan perilaku penggabungan atau penggantian pada PATCH perlu dikonfirmasi melalui kontrak implementasi. Edit metadata pada current `DRAFT`. Setelah versi diputuskan (`APPROVED` atau `REJECTED`), metadata hanya berubah lewat upload file baru (batasan v1.0). Jika PATCH menghasilkan `409 VERSION_CONFLICT`, baca detail terbaru dan terapkan ulang perubahan setelah meninjau metadata baru. Saat submit, Doxera membekukan judul, deskripsi, kategori, dan metadata kerja sebagai snapshot. [Pencarian](searching-documents.md) memakai snapshot versi terpilih setelah submit dan metadata kerja untuk draft. Folder tetap atribut operasional dokumen.
+Gunakan key stabil dan nilai string. Batasnya maksimal 20 key per versi, key 80 karakter, dan value 500 karakter. PATCH mengganti seluruh objek `metadata` bila field itu dikirim. Pencarian metadata mencocokkan key dan value secara persis, bukan sebagian. Edit metadata pada current `DRAFT`. Setelah versi diputuskan (`APPROVED` atau `REJECTED`), metadata hanya berubah lewat upload file baru (batasan v1.0). Jika PATCH menghasilkan `409 VERSION_CONFLICT`, baca detail terbaru dan terapkan ulang perubahan setelah meninjau metadata baru. Saat submit, Doxera membekukan versi itu: file, judul, deskripsi, kategori, dan metadata tidak dapat diubah lagi. [Pencarian](searching-documents.md) membaca isi versi yang terpilih untuk actor, baik draft maupun versi yang sudah diajukan. Folder tetap atribut operasional dokumen.

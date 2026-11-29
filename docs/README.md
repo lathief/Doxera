@@ -28,13 +28,13 @@
 - [Deployment dan pemulihan](operations/deployment.md)
 - [Pemantauan dan audit](operations/monitoring.md)
 - [Pemecahan masalah](operations/troubleshooting.md)
-- [Keamanan operasional](operations/security.md)
+- [Keamanan operasional](operations/deployment.md#keamanan-operasional)
 - [Pertanyaan umum](faq.md)
 
 ## Pengembangan
 
 - [Kontribusi dan pengembangan lokal](../CONTRIBUTING.md), [panduan agent](../AGENTS.md), dan [roadmap](../ROADMAP.md).
-- [Paket kerja implementasi](ai/implementation-plan.md), [matriks verifikasi](ai/verification.md), [catatan keputusan](ai/decisions.md), dan [worklog](ai/worklog.md).
+- [Paket kerja implementasi](../ROADMAP.md#paket-kerja), [matriks verifikasi](ai/verification.md), [catatan keputusan](ai/decisions.md), dan [worklog](ai/worklog.md).
 - [Changelog](../CHANGELOG.md) dan [backlog setelah v1.0](post-mvp.md).
 
 ## Konvensi dan pemeliharaan

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Model metadata per versi, fondasi M01, dan hardening
+
+- Memindahkan judul, deskripsi, kategori, metadata `jsonb`, dan `draft_revision` ke `document_versions` (ADR-008). Menghapus `document_metadata` dan `review_snapshot`. Query pencarian tidak lagi bercabang per status, dan filter metadata memakai indeks GIN dengan exact-match. DDL dan query diuji pada PostgreSQL 18.
+- Memindahkan request ID, graceful shutdown, CI, dan `api/openapi.yaml` (kontrak HTTP utama) ke M01. `/metrics` ke M03. Integration test memakai `testcontainers-go`.
+- Menambahkan hardening login (respons identik dan hash tiruan, semaphore hashing, JWT HS256 saja), `TRUSTED_PROXIES`, `HTTP_READ_HEADER_TIMEOUT`, batas dekompresi DOCX, container non-root, dan cache readiness.
+- Menyederhanakan dokumen: paket kerja digabung ke roadmap, keamanan operasional digabung ke deployment, contoh kode Go diganti tabel kontrak port, dan riwayat worklog yang tidak dapat diverifikasi diringkas.
+
 ### Penyederhanaan dan baseline v1.0
 
 - Menyelaraskan status dokumen dengan workspace (tahap rancangan, tanpa kode). Menambahkan `CONTRIBUTING.md` dan `.env.example`, serta mengisi `SECURITY.md`.

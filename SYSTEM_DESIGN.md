@@ -107,12 +107,12 @@ Fitur berikut juga di luar v1.0 dan tercatat di [backlog](docs/post-mvp.md): ars
 | Object storage | MinIO via S3-compatible Go SDK | Penyimpanan binary di luar DB. Upstream MinIO tidak lagi dipelihara dan hanya berupa source, lihat ADR-003 |
 | Authentication | JWT access token + refresh session di DB | Token membawa identitas dan `sid`. Status actor dan sesi dibaca dari DB pada setiap request, lihat ADR-007 |
 | Password hashing | Argon2id | Password tidak disimpan plaintext |
-| API documentation | swaggo/swag + Gin Swagger | Dokumentasi endpoint dapat digenerate |
+| API contract | OpenAPI 3 (`api/openapi.yaml`, ditulis lebih dulu) + Swagger UI | Satu sumber kontrak HTTP. CI membandingkan spec dengan route Gin yang terdaftar. Postman diturunkan dari berkas ini |
 | Logging | `log/slog` (JSON) | Structured logs tanpa dependency berat |
 | Unit testing | `testing` + testify | Mock dependencies dan assertions |
-| Integration testing | Go `testing`, Docker Compose/testcontainers | Uji repo, migrations, MinIO adapter |
+| Integration testing | Go `testing` + `testcontainers-go` | PostgreSQL dan MinIO/S3 sementara per suite, sehingga tes hermetik secara lokal dan di CI tanpa Compose. Uji repo, migrations, adapter storage |
 | Deployment | Dockerfile multi-stage + Docker Compose | Reproducible local setup |
-| CI | GitHub Actions | lint, test, build, migration check |
+| CI | GitHub Actions, aktif sejak M01 | lint (termasuk gosec), test, integration, `govulncheck`, scan image, build |
 
 **Catatan:** pgx dipilih daripada ORM agar query, locking, dan transaction boundary mudah terlihat saat code review. GORM dapat dipakai bila diinginkan, tetapi satu proyek sebaiknya konsisten, bukan mencampur dua akses DB tanpa alasan.
 
@@ -245,6 +245,8 @@ doxera/
 │   │   └── security.go
 │   └── bootstrap/
 │       └── dependencies.go
+├── api/
+│   └── openapi.yaml            # kontrak HTTP, ditulis sebelum handler
 ├── migrations/
 │   ├── 000001_initial_schema.up.sql
 │   └── 000001_initial_schema.down.sql
@@ -253,7 +255,7 @@ doxera/
 │   ├── guides/                 # autentikasi, versi, approval, folder, pencarian
 │   ├── reference/              # api.md, configuration.md, database.md, errors.md
 │   ├── operations/             # deployment, monitoring, security, troubleshooting
-│   ├── ai/                     # implementation-plan, verification, decisions (ADR), worklog
+│   ├── ai/                     # verification (rencana uji), decisions (ADR), worklog
 │   ├── examples/               # contoh kontrak sintetis
 │   └── postman/                # koleksi dan environment
 ├── .github/workflows/ci.yml
@@ -297,7 +299,6 @@ erDiagram
     FOLDERS ||--o{ DOCUMENTS : contains
     USERS ||--o{ DOCUMENTS : owns
     DOCUMENTS ||--o{ DOCUMENT_VERSIONS : has
-    DOCUMENTS ||--o{ DOCUMENT_METADATA : has
     DOCUMENTS ||--o{ APPROVAL_REQUESTS : submits
     DOCUMENT_VERSIONS ||--o{ APPROVAL_REQUESTS : targets
     USERS ||--o{ APPROVAL_REQUESTS : approves
@@ -316,11 +317,10 @@ erDiagram
 | `user_roles` | `user_id`, `role_id` | composite PK |
 | `role_permissions` | `role_id`, `permission_id` | composite PK |
 | `folders` | `id`, `department_id`, `parent_id`, `name`, `deleted_at` | parent harus satu department |
-| `documents` | `id`, `code`, `title`, `department_id`, `folder_id`, `owner_id`, `current_version_id`, `draft_revision`, `published_version_id`, `deleted_at` | code unik, soft delete. Pointer versi berupa composite FK `DEFERRABLE INITIALLY DEFERRED` |
-| `document_versions` | `id`, `document_id`, `version_no`, `object_key`, `sha256`, `status`, `size_bytes` | unik `(document_id, version_no)`; object immutable |
-| `document_metadata` | `id`, `document_id`, `key`, `value` | unik `(document_id, key)` |
+| `documents` | `id`, `code`, `department_id`, `folder_id`, `owner_id`, `current_version_id`, `published_version_id`, `deleted_at` | code unik, soft delete. Pointer versi berupa composite FK `DEFERRABLE INITIALLY DEFERRED`. Judul dan metadata tidak disimpan di sini, tetapi pada versi |
+| `document_versions` | `id`, `document_id`, `version_no`, `object_key`, `sha256`, `status`, `size_bytes`, `title`, `description`, `category`, `metadata` (jsonb), `draft_revision` | unik `(document_id, version_no)`; object immutable. Field bisnis dapat diubah hanya saat `DRAFT`. Sejak `PENDING_APPROVAL` versi (file dan field bisnis) tidak berubah lagi |
 | `upload_receipts` | actor, scope, key, hash, document/version ID, respons | Unik per actor/scope/key. Commit bersama upload dan audit |
-| `approval_requests` | `id`, `document_id`, `version_id`, `approver_id`, `submitted_by`, `status`, `review_snapshot`, `decided_at` | Satu pending per dokumen dan satu hasil approve/reject per versi. Snapshot tetap setelah submit |
+| `approval_requests` | `id`, `document_id`, `version_id`, `approver_id`, `submitted_by`, `status`, `decided_at` | Satu pending per dokumen dan satu hasil approve/reject per versi. Isi yang ditinjau adalah baris versi yang dibekukan saat submit |
 | `audit_logs` | `id`, `actor_id`, `action`, `resource_type`, `resource_id`, `details`, `request_id`, `created_at` | append-only untuk app account |
 | `refresh_sessions` | `id`, `user_id`, `token_hash`, `auth_version`, `expires_at`, `revoked_at` | Satu ID tetap per login. Refresh mengganti hash pada row yang sama jika versi autentikasi masih cocok |
 
@@ -328,7 +328,7 @@ erDiagram
 
 ### 7.3 Migration: contoh DDL inti
 
-Blok berikut adalah **rancangan schema awal yang menyeluruh** untuk relasi identitas, folder, dokumen, versi, approval, metadata, audit, dan refresh session. Implementasi migration boleh dipecah beberapa file dengan urutan dependensi yang konsisten.
+Blok berikut adalah **rancangan schema awal yang menyeluruh** untuk relasi identitas, folder, dokumen, versi (beserta metadata per versi), approval, audit, dan refresh session. Implementasi migration boleh dipecah beberapa file dengan urutan dependensi yang konsisten.
 
 ```sql
 CREATE TABLE departments (
@@ -411,14 +411,10 @@ CREATE SEQUENCE document_code_seq AS bigint START WITH 1;
 CREATE TABLE documents (
     id                   uuid PRIMARY KEY,
     code                 varchar(32) NOT NULL UNIQUE,
-    title                varchar(255) NOT NULL,
-    category             varchar(64) NOT NULL DEFAULT 'GENERAL',
-    description          text,
     department_id        uuid NOT NULL REFERENCES departments(id),
     folder_id            uuid,
     owner_id             uuid NOT NULL REFERENCES users(id),
     current_version_id   uuid,
-    draft_revision       bigint NOT NULL DEFAULT 1 CHECK (draft_revision > 0),
     published_version_id uuid,
     deleted_at           timestamptz,
     created_at           timestamptz NOT NULL DEFAULT now(),
@@ -436,6 +432,13 @@ CREATE TABLE document_versions (
     mime_type         varchar(120) NOT NULL,
     size_bytes        bigint NOT NULL CHECK (size_bytes > 0),
     sha256            char(64) NOT NULL,
+    -- Field bisnis per versi. Dapat diubah hanya saat status DRAFT (dijaga usecase).
+    title             varchar(255) NOT NULL,
+    description       text,
+    category          varchar(64) NOT NULL DEFAULT 'GENERAL',
+    metadata          jsonb NOT NULL DEFAULT '{}'::jsonb
+                      CHECK (jsonb_typeof(metadata) = 'object'),
+    draft_revision    bigint NOT NULL DEFAULT 1 CHECK (draft_revision > 0),
     status            varchar(24) NOT NULL DEFAULT 'DRAFT'
                       CHECK (status IN ('DRAFT','PENDING_APPROVAL','APPROVED','REJECTED')),
     created_by        uuid NOT NULL REFERENCES users(id),
@@ -473,16 +476,6 @@ CREATE TABLE upload_receipts (
         REFERENCES document_versions(document_id, id)
 );
 
-CREATE TABLE document_metadata (
-    id          uuid PRIMARY KEY,
-    document_id uuid NOT NULL REFERENCES documents(id),
-    key         varchar(80) NOT NULL,
-    value       text NOT NULL,
-    created_at  timestamptz NOT NULL DEFAULT now(),
-    updated_at  timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (document_id, key)
-);
-
 CREATE TABLE approval_requests (
     id           uuid PRIMARY KEY,
     document_id  uuid NOT NULL REFERENCES documents(id),
@@ -492,7 +485,6 @@ CREATE TABLE approval_requests (
     status       varchar(24) NOT NULL
                  CHECK (status IN ('PENDING','APPROVED','REJECTED','CANCELLED')),
     comment      text,
-    review_snapshot jsonb NOT NULL CHECK (jsonb_typeof(review_snapshot) = 'object'),
     decided_by   uuid REFERENCES users(id),
     decided_at   timestamptz,
     created_at   timestamptz NOT NULL DEFAULT now(),
@@ -534,8 +526,8 @@ CREATE INDEX idx_audit_time ON audit_logs(created_at DESC, id DESC);
 CREATE INDEX idx_audit_actor_time ON audit_logs(actor_id, created_at DESC);
 CREATE INDEX idx_approval_assignee_status
     ON approval_requests(approver_id, status, created_at DESC);
-CREATE INDEX idx_metadata_key_value
-    ON document_metadata(key, value);
+CREATE INDEX idx_versions_metadata
+    ON document_versions USING gin (metadata jsonb_path_ops);
 CREATE INDEX idx_audit_resource_time
     ON audit_logs(resource_type, resource_id, created_at DESC);
 
@@ -544,7 +536,7 @@ GRANT INSERT, SELECT ON TABLE public.audit_logs TO doxera_api;
 
 **Migrations lanjutan:** seed roles dan permissions secara idempotent; tambahkan tes migration up/down pada database disposable. Composite FK menerapkan kesesuaian departemen folder dan dokumen. Kesesuaian departemen serta akses approver diverifikasi di use case pada submit dan keputusan. Saat membuat dokumen, ambil `nextval('document_code_seq')` dan format sebagai `DOX-` ditambah angka yang dipad hingga minimal enam digit. Nilai lebih panjang tidak dipotong. Kode dibuat server, disimpan bersama dokumen, dan tetap sama pada upload revisi serta retry. Sequence boleh melompati nomor saat rollback. Pastikan `current_version_id` dan `published_version_id` tidak kosong setelah upload/approval pada jalur bisnis yang mewajibkannya. Constraint folder mencegah self-parent langsung. Fitur pemindahan folder tidak ada di v1.0 (backlog), jadi siklus tidak dapat terbentuk lewat API v1.0. Kedalaman maksimal 5 level diperiksa di usecase.
 
-**Urutan insert untuk dokumen baru (satu transaksi):** (1) `documents` dengan `current_version_id` terisi dan `published_version_id` kosong, FK pointer ditunda sampai COMMIT; (2) `document_versions`; (3) `document_metadata`; (4) `upload_receipts`; (5) `audit_logs`. Revisi memakai urutan serupa: lock `documents`, insert `document_versions`, lalu `UPDATE documents` untuk memindahkan pointer, menaikkan `draft_revision`, dan mengisi receipt serta audit. Jika `COMMIT` menemukan pointer yang tidak valid, seluruh transaksi gagal.
+**Urutan insert untuk dokumen baru (satu transaksi):** (1) `documents` dengan `current_version_id` terisi dan `published_version_id` kosong, FK pointer ditunda sampai COMMIT; (2) `document_versions` (termasuk judul, metadata, dan `draft_revision = 1`); (3) `upload_receipts`; (4) `audit_logs`. Revisi memakai urutan serupa: lock `documents`, insert `document_versions` baru (`draft_revision = 1`, field bisnis disalin dari current kecuali diisi pada request), lalu `UPDATE documents` untuk memindahkan pointer dan mengisi receipt serta audit. Jika `COMMIT` menemukan pointer yang tidak valid, seluruh transaksi gagal.
 
 ### 7.4 Perbedaan `current_version` dan `published_version`
 
@@ -552,7 +544,7 @@ Inilah aturan terpenting untuk menghindari perilaku DMS yang keliru.
 
 - `current_version_id`: versi paling baru (bisa masih draft, pending, rejected, atau approved).
 - `published_version_id`: versi terakhir yang **sudah approved**. Bisa `NULL` jika belum pernah disetujui.
-- Ketika versi baru diunggah, pindahkan `current_version_id` dan naikkan `draft_revision` di bawah lock dokumen. Published tetap menunjuk versi sebelumnya.
+- Ketika versi baru diunggah, pindahkan `current_version_id` di bawah lock dokumen. Versi baru memulai `draft_revision` dari `1` dan menyalin judul, deskripsi, kategori, dan metadata dari current kecuali request mengisinya. Published tetap menunjuk versi sebelumnya beserta isinya yang tidak berubah.
 - Saat approval sukses, status versi menjadi `APPROVED` dan `published_version_id` menunjuk versi itu.
 - Saat reject, status current version menjadi `REJECTED` dan `published_version_id` tidak berubah.
 - Dokumen yang di-soft-delete tidak dapat diubah atau diakses normal. Arsip dokumen berada di backlog, bukan v1.0.
@@ -576,10 +568,10 @@ Contoh:
 
 ### 8.1 Authentication
 
-- `POST /auth/login` menerima email + password.
-- Password hash menggunakan Argon2id dengan parameter yang ditetapkan/diuji, plus salt acak; never log password. Kebijakan password: panjang 12–128 karakter, tanpa aturan komposisi, dan ditolak bila sama dengan email. Kebijakan yang sama berlaku pada create user dan reset password.
-- **Throttle login:** server menghitung login gagal di memori per instance dengan kunci kombinasi IP klien dan email (lowercase). Setelah `LOGIN_MAX_ATTEMPTS` gagal dalam `LOGIN_WINDOW`, login berikutnya untuk kunci itu ditolak `429 LOGIN_RATE_LIMITED` sampai jendela berakhir, tanpa memeriksa password. Login sukses menghapus hitungan kunci itu. IP berasal dari koneksi langsung atau trusted proxy yang dikonfigurasi. Karena hitungan hanya di memori, nilainya hilang saat restart dan tidak dibagi antar instance. Ini batasan v1.0. Event `AUTH_LOGIN_FAILED` tetap dicatat.
-- Access JWT berumur pendek (misalnya 15 menit) berisi `sub`, `sid`, `av`, `exp`, `iat`, `jti`. Claim `av` adalah nilai `users.auth_version` saat token terbit. `sid` adalah UUID row `refresh_sessions` yang dibuat saat login. JWT membuktikan identitas dan masa berlaku token. Pada setiap request yang dilindungi, validasi token lalu muat user aktif, departemen, role, dan permission terbaru dari PostgreSQL. Claim role atau department tidak menjadi sumber otorisasi. Query yang sama memuat sesi `sid` milik `sub`. Jika user hilang/nonaktif, `av` hilang/tidak cocok, atau sesi tidak ada, sudah `revoked_at`, atau sudah melewati `expires_at` (waktu PostgreSQL), kembalikan `401`. Jika lookup gagal karena DB, kembalikan `503` tanpa fallback ke claim. Karena itu logout langsung efektif untuk access token dari sesi tersebut, dan JWT berfungsi sebagai pembawa identitas dan `sid` (lihat ADR-007).
+- `POST /auth/login` menerima email + password. Email yang tidak ada, password salah, dan akun nonaktif menghasilkan `401 INVALID_CREDENTIALS` yang identik. Untuk email yang tidak ada, server tetap memverifikasi password terhadap hash tiruan berparameter sama, agar waktu respons tidak membocorkan email yang terdaftar.
+- Password hash menggunakan Argon2id dengan parameter yang ditetapkan/diuji, plus salt acak; never log password. Hashing memakai memori besar, jadi jumlah verifikasi/hash serentak dibatasi semaphore `AUTH_HASH_CONCURRENCY` (default `2`) per instance. Request yang tidak mendapat giliran dalam batas waktu pendek menerima `503 SERVICE_BUSY`. Kebijakan password: panjang 12–128 karakter, tanpa aturan komposisi, dan ditolak bila sama dengan email. Kebijakan yang sama berlaku pada create user dan reset password.
+- **Throttle login:** server menghitung login gagal di memori per instance dengan kunci kombinasi IP klien dan email (lowercase). Setelah `LOGIN_MAX_ATTEMPTS` gagal dalam `LOGIN_WINDOW`, login berikutnya untuk kunci itu ditolak `429 LOGIN_RATE_LIMITED` sampai jendela berakhir, tanpa memeriksa password. Login sukses menghapus hitungan kunci itu. IP berasal dari alamat koneksi langsung. Header `X-Forwarded-For` dipercaya hanya jika koneksi berasal dari CIDR di `TRUSTED_PROXIES` (default kosong). Map hitungan dibatasi `LOGIN_THROTTLE_MAX_KEYS` (default `10000`): entri kedaluwarsa dibuang, dan saat penuh entri paling lama dibuang agar map tidak menjadi vektor DoS memori. Karena hitungan hanya di memori, nilainya hilang saat restart dan tidak dibagi antar instance. Ini batasan v1.0. Event `AUTH_LOGIN_FAILED` tetap dicatat.
+- Access JWT berumur pendek (misalnya 15 menit) berisi `sub`, `sid`, `av`, `exp`, dan `iat`, ditandatangani HS256 dengan `JWT_ACCESS_SECRET`. Verifier hanya menerima HS256 dan menolak algoritma lain, termasuk `none`. Panjang secret minimal 32 byte dan diperiksa saat startup. Claim `av` adalah nilai `users.auth_version` saat token terbit. `sid` adalah UUID row `refresh_sessions` yang dibuat saat login. JWT membuktikan identitas dan masa berlaku token. Pada setiap request yang dilindungi, validasi token lalu muat user aktif, departemen, role, dan permission terbaru dari PostgreSQL. Claim role atau department tidak menjadi sumber otorisasi. Query yang sama memuat sesi `sid` milik `sub`. Jika user hilang/nonaktif, `av` hilang/tidak cocok, atau sesi tidak ada, sudah `revoked_at`, atau sudah melewati `expires_at` (waktu PostgreSQL), kembalikan `401`. Jika lookup gagal karena DB, kembalikan `503` tanpa fallback ke claim. Karena itu logout langsung efektif untuk access token dari sesi tersebut, dan JWT berfungsi sebagai pembawa identitas dan `sid` (lihat ADR-007).
 - Login membuat satu row sesi dengan UUID stabil, `auth_version` actor, dan masa berlaku absolut sesuai `JWT_REFRESH_TTL`. Verifikasi hash password sebelum membuka transaksi, lalu lock user dan cek ulang status, hash password, serta versi autentikasi sebelum membuat sesi. Refresh token berupa token acak kuat dan hanya hash yang disimpan. Refresh menerima token di body, menemukan sesi dari hash, lalu lock user → sesi. Setelah lock, cek ulang hash token, status user, kecocokan `auth_version`, `revoked_at`, dan expiry menurut waktu PostgreSQL. Ganti hash pada row yang sama dan terbitkan access JWT dengan `sid` dan `av` yang sama setelah commit. Refresh mempertahankan expiry sesi.
 - `POST /auth/logout` memakai access JWT bearer dan body kosong. Cari sesi berdasarkan pasangan `sid` dan `sub` yang tervalidasi. Pakai urutan lock user → sesi seperti refresh, validasi `av` kembali, dan isi `revoked_at` sekali, dan kembalikan `204` setelah revoke commit. Sesi yang sudah dicabut atau tidak ada adalah no-op dengan `204` untuk JWT valid. Request tidak menerima ID sesi dari body. Setelah revoke commit, access token dari sesi itu ditolak `401` pada request berikutnya karena pemeriksaan `sid` di atas. Download yang sudah mulai streaming tidak diputus.
 - Jika refresh menang dulu, logout tetap mencabut sesi yang menyimpan hash barunya. Jika logout menang dulu, refresh ditolak dengan `401` karena `revoked_at` sudah terisi. Setelah logout commit, token refresh apa pun dari sesi itu tidak dapat dipakai. Sesi login lain tetap berlaku.
@@ -740,7 +732,7 @@ Strategi MVP:
 
 - Bucket **private**, kredensial MinIO hanya di server.
 - TLS pada deployment non-local, least-privilege service user.
-- Batasi file type dengan extension **dan** content inspection; validasi DOCX sebagai container ZIP/Office yang wajar.
+- Batasi file type dengan extension **dan** content inspection. Validasi DOCX sebagai container ZIP/Office yang wajar, dengan batas ukuran setelah dekompresi 100 MiB dan maksimal 1.000 entri untuk menolak ZIP bomb. Pembacaan dihentikan begitu batas terlampaui.
 - Jangan mengeksekusi atau merender file user di sisi server.
 - Sanitasi nama file untuk header output; jangan percaya `original_filename`.
 - Antivirus scanning dapat ditambahkan sebagai milestone hardening; sebelum itu nyatakan risiko file berbahaya dalam dokumentasi.
@@ -778,13 +770,13 @@ Syarat:
 5. Dokumen aktif (belum di-soft-delete).
 6. Hanya current draft yang dapat diajukan. Draft lama yang sudah tergantikan upload revisi menghasilkan `409 VERSION_CONFLICT`.
 
-Dalam satu transaksi: lock **document → version**. Periksa ulang akses, state dokumen, pasangan ID current dan revision, kelayakan approver, serta syarat pending di bawah lock document. Salin `title`, `description`, `category`, `metadata`, dan SHA-256 dari file versi yang dituju ke `approval_requests.review_snapshot`. Buat request `PENDING` untuk `version_id` tersebut, update version ke `PENDING_APPROVAL`, dan insert audit `APPROVAL_SUBMITTED`. Request stale tidak membuat approval atau audit sukses. Reviewer membaca snapshot request dan file versi eksplisit.
+Dalam satu transaksi: lock **document → version**. Periksa ulang akses, state dokumen, pasangan ID current dan revision, kelayakan approver, serta syarat pending di bawah lock document. Buat request `PENDING` untuk `version_id` tersebut, update version ke `PENDING_APPROVAL`, dan insert audit `APPROVAL_SUBMITTED` (detail memuat `version_id`, `draft_revision`, dan `sha256`, tanpa isi metadata). Sejak status `PENDING_APPROVAL`, baris versi itu dibekukan: usecase menolak perubahan file maupun `title`, `description`, `category`, dan `metadata`. Baris yang dibekukan itulah yang ditinjau reviewer, jadi tidak ada salinan snapshot terpisah. Request stale tidak membuat approval atau audit sukses.
 
 ### 10.3 Approve
 
 Syarat setelah lock: dokumen aktif, actor = `approval_requests.approver_id`, actor aktif dengan izin review di departemen yang sesuai, versi target masih current dan `PENDING_APPROVAL`, request masih `PENDING`, serta actor berbeda dari pengaju, owner dokumen, dan pembuat versi target. Approve dan reject memakai predikat yang sama. Visibilitas request mengikuti §8.3: pihak yang tidak terlihat mendapat `404 NOT_FOUND`, dan pihak terlihat yang bukan approver ditugaskan mendapat `403 APPROVAL_NOT_ASSIGNED`.
 
-Dalam satu transaksi: baca `document_id` dari request, kemudian lock **document → approval request → version** dalam urutan tetap pada seluruh mutation terkait. Ubah request menjadi `APPROVED`, ubah version ke `APPROVED`, update `documents.published_version_id`, dan insert audit. `decided_at` harus diisi. Snapshot pada request yang berhasil approve menjadi sumber judul, deskripsi, kategori, dan metadata published. Keputusan mempertahankan snapshot yang disimpan saat submit.
+Dalam satu transaksi: baca `document_id` dari request, kemudian lock **document → approval request → version** dalam urutan tetap pada seluruh mutation terkait. Ubah request menjadi `APPROVED`, ubah version ke `APPROVED`, update `documents.published_version_id`, dan insert audit. `decided_at` harus diisi. Baris versi yang disetujui, yang tidak berubah sejak submit, menjadi sumber judul, deskripsi, kategori, dan metadata published.
 
 ### 10.4 Reject
 
@@ -794,7 +786,7 @@ Mirip approve, tetapi update status request dan version `REJECTED`, wajib isi al
 
 `POST /approvals/:id/cancel` menerima JSON dengan `reason` wajib, 1–1000 karakter setelah trim. Actor harus memiliki `approvals.cancel` dan masih berwenang pada dokumen. Dalam departemen yang sama, izin ini berlaku bagi pengaju request atau manager yang berwenang mengelola dokumen itu. System admin memerlukan izin cancel dan scope global. Penugasan sebagai approver saja tidak memberi izin cancel. Seed role contributor untuk cancel pengajuan sendiri, manager untuk departemennya, dan admin untuk scope global.
 
-Lock **document → approval request → version**. Periksa bahwa dokumen masih aktif, request masih `PENDING`, dan target masih current dengan status `PENDING_APPROVAL`. Dalam satu transaksi, ubah request ke `CANCELLED`, isi `decided_by`/ `decided_at`, kembalikan version ke `DRAFT`, naikkan `draft_revision`, dan simpan audit `APPROVAL_CANCELLED` dengan alasan tersanitasi. Pertahankan komentar pengajuan serta pointer current/published. Kembalikan `200` setelah commit. Draft yang sama bisa diajukan lagi melalui request baru dengan snapshot baru, termasuk kepada approver lain. Snapshot pengajuan yang dibatalkan tetap tersimpan pada request itu. Assignment lama berhenti memberi akses ke draft.
+Lock **document → approval request → version**. Periksa bahwa dokumen masih aktif, request masih `PENDING`, dan target masih current dengan status `PENDING_APPROVAL`. Dalam satu transaksi, ubah request ke `CANCELLED`, isi `decided_by`/ `decided_at`, kembalikan version ke `DRAFT`, naikkan `draft_revision` versi itu, dan simpan audit `APPROVAL_CANCELLED` dengan alasan tersanitasi. Pertahankan komentar pengajuan serta pointer current/published. Kembalikan `200` setelah commit. Draft yang sama bisa diedit dan diajukan lagi melalui request baru, termasuk kepada approver lain. Isi versi saat dibatalkan tidak disimpan terpisah, hanya `sha256` dan `draft_revision` pada audit pengajuan. Assignment lama berhenti memberi akses ke draft.
 
 ### 10.5 Concurrency dan double approval
 
@@ -834,11 +826,11 @@ Metadata kustom contoh:
 }
 ```
 
-Pilihan v1: kolom `category` adalah field tetap pada `documents`, sementara key-value dinamis masuk `document_metadata`.
+Pilihan v1: `title`, `description`, dan `category` adalah kolom pada `document_versions`, sementara key-value dinamis disimpan sebagai objek `jsonb` pada kolom `metadata` versi yang sama. Setiap versi menyimpan isinya sendiri, sehingga mengubah draft v2 tidak pernah mengubah apa yang dilihat viewer pada v1 yang published.
 
-**Aturan:** batasi panjang key/value dan jumlah metadata per dokumen, normalisasi key secara konsisten, dan bersihkan karakter kontrol. `documents` dan `document_metadata` menyimpan nilai kerja untuk draft. PATCH field yang ditinjau wajib membawa UUID `version_id` dan integer positif `draft_revision` dari respons draft yang sama. Setelah pengecekan akses, lock document seperti submit. Saat current pending kembalikan `409 DOCUMENT_PENDING_APPROVAL`; saat current sudah `APPROVED` atau `REJECTED` kembalikan `409 INVALID_APPROVAL_STATE`. Untuk current `DRAFT`, cocokkan kedua precondition sebelum menerapkan perubahan. Jika salah satunya stale, kembalikan `409 VERSION_CONFLICT` tanpa mutasi, kenaikan counter, atau audit sukses. Validasi precondition berlaku juga untuk patch yang hasilnya no-op. Untuk setiap PATCH yang efektif, naikkan `documents.draft_revision` dalam transaksi yang sama dengan perubahan dan audit. Counter dimulai dari `1` saat create dan juga bertambah saat upload versi baru atau cancel yang membuka kembali draft. PATCH tanpa perubahan efektif mempertahankan counter. Revisi baru membawa nilai kerja untuk diedit kembali. Folder adalah atribut operasional terpisah. Binary versi dan snapshot tiap pengajuan bersifat immutable.
+**Aturan:** batasi panjang key (80) dan value (string, 500), jumlah key per versi (20), serta ukuran total `metadata`. Normalisasi key secara konsisten dan bersihkan karakter kontrol. Value berupa string agar pencarian exact-match sederhana. PATCH mengubah baris current `DRAFT` pada `document_versions` dan wajib membawa UUID `version_id` dan integer positif `draft_revision` dari respons draft yang sama. Setelah pengecekan akses, lock document seperti submit. Saat current pending kembalikan `409 DOCUMENT_PENDING_APPROVAL`; saat current sudah `APPROVED` atau `REJECTED` kembalikan `409 INVALID_APPROVAL_STATE`. Untuk current `DRAFT`, cocokkan kedua precondition sebelum menerapkan perubahan. Jika salah satunya stale, kembalikan `409 VERSION_CONFLICT` tanpa mutasi, kenaikan counter, atau audit sukses. Validasi precondition berlaku juga untuk patch yang hasilnya no-op. Untuk setiap PATCH yang efektif, naikkan `document_versions.draft_revision` pada baris itu dalam transaksi yang sama dengan perubahan dan audit. Counter dimulai dari `1` saat versi dibuat dan juga bertambah saat cancel membuka kembali draft. Upload versi baru tidak menaikkan counter versi lama, karena pasangan `version_id` yang baru sudah membuat pasangan lama stale. PATCH tanpa perubahan efektif mempertahankan counter. Revisi baru membawa nilai dari current untuk diedit kembali. Folder adalah atribut operasional dokumen yang terpisah. Binary versi tidak pernah berubah, dan field bisnis versi tidak berubah sejak `PENDING_APPROVAL`.
 
-**Batasan v1.0:** metadata versi yang sudah diputuskan (`APPROVED` atau `REJECTED`) tidak dapat diubah. Perubahan judul, deskripsi, kategori, atau metadata pada dokumen yang sudah diputuskan hanya bisa dilakukan lewat upload versi baru dengan file baru, yang membawa nilai kerja untuk diedit. Revisi metadata tanpa file baru berada di backlog karena `object_key` unik per versi.
+**Batasan v1.0:** metadata versi yang sudah diputuskan (`APPROVED` atau `REJECTED`) tidak dapat diubah. Perubahan judul, deskripsi, kategori, atau metadata pada dokumen yang sudah diputuskan hanya bisa dilakukan lewat upload versi baru dengan file baru, yang menyalin nilai dari current untuk diedit. Revisi metadata tanpa file baru berada di backlog karena `object_key` unik per versi.
 
 ---
 
@@ -859,12 +851,11 @@ Filter:
 Contoh SQL konseptual. Parameter actor seluruhnya berasal dari hasil otorisasi yang dibaca dari PostgreSQL:
 
 ```sql
-SELECT d.id, d.code, d.created_at,
-       CASE WHEN v.status = 'DRAFT' THEN d.title ELSE a.review_snapshot->>'title' END AS title,
+SELECT d.id, d.code, d.created_at, v.title,
        v.id AS latest_version_id, v.version_no AS latest_version_no,
        v.status AS latest_status,
        CASE WHEN v.status = 'DRAFT' AND v.id = d.current_version_id
-            THEN d.draft_revision END AS draft_revision,
+            THEN v.draft_revision END AS draft_revision,
        (d.published_version_id IS NOT NULL) AS has_published
 FROM documents d
 JOIN document_versions v ON v.document_id = d.id AND v.id = CASE
@@ -877,31 +868,23 @@ JOIN document_versions v ON v.document_id = d.id AND v.id = CASE
     ) THEN d.current_version_id
     ELSE d.published_version_id
 END
-LEFT JOIN approval_requests a ON a.document_id = d.id AND a.version_id = v.id
-    AND a.status = CASE WHEN v.status = 'PENDING_APPROVAL' THEN 'PENDING' ELSE v.status END
 WHERE d.deleted_at IS NULL
   AND ($1::boolean OR d.department_id = $2::uuid)
-  AND (v.status = 'DRAFT' OR a.id IS NOT NULL)
-  AND ($3::text IS NULL OR
-       (CASE WHEN v.status = 'DRAFT' THEN d.title ELSE a.review_snapshot->>'title' END)
-           ILIKE '%' || $3 || '%' OR d.code ILIKE '%' || $3 || '%')
+  AND ($3::text IS NULL OR v.title ILIKE '%' || $3 || '%'
+       OR d.code ILIKE '%' || $3 || '%')
   AND ($4::text IS NULL OR v.status = $4)
-  AND ($5::text IS NULL OR CASE WHEN v.status = 'DRAFT' THEN EXISTS (
-        SELECT 1 FROM document_metadata m
-        WHERE m.document_id = d.id
-          AND m.key = $5 AND m.value ILIKE '%' || $6 || '%'
-      ) ELSE (a.review_snapshot->'metadata'->>($5::text)) ILIKE '%' || $6 || '%' END)
+  AND ($5::text IS NULL OR v.metadata @> jsonb_build_object($5::text, $6::text))
 ORDER BY d.created_at DESC, d.id DESC
 LIMIT $7 OFFSET $8;
 ```
 
-`$1` adalah hak scope global untuk admin; `$2` departemen actor; `$9` izin `versions.read_unpublished`; `$10` ID actor; `$11` hak manager untuk dokumen departemennya. Route memeriksa `documents.read` sebelum query.
+`$1` adalah hak scope global untuk admin; `$2` departemen actor; `$9` izin `versions.read_unpublished`; `$10` ID actor; `$11` hak manager untuk dokumen departemennya. `$5` dan `$6` adalah key dan value metadata yang dicocokkan persis (containment `@>`), sehingga memakai indeks GIN `idx_versions_metadata`. Route memeriksa `documents.read` sebelum query.
 
-Bentuk relasi terfilter ini sekali untuk query item dan total sebelum pagination. Sertakan `draft_revision` pada proyeksi current yang berstatus `DRAFT`. Detail dan respons create/upload/PATCH draft mengembalikan pasangan `latest_version_id` dan `draft_revision` yang diambil bersama metadata. Hilangkan field revision jika respons memproyeksikan versi lain. Detail dokumen memakai proyeksi yang sama. Jika current tersembunyi dan pointer published kosong, dokumen dikeluarkan dari list/total dan detail mengembalikan `404`. Riwayat dan download versi spesifik berangkat dari scope dokumen aktif, lalu memeriksa izin tiap versi secara independen dari proyeksi detail. Actor dengan assignment historis non-`CANCELLED` dan izin yang masih berlaku dapat mengakses versi lama yang ditugaskan meski detail `404`. Viewer hanya mendapat versi pada pointer published.
+Bentuk relasi terfilter ini sekali untuk query item dan total sebelum pagination. Sertakan `draft_revision` (dari baris versi) pada proyeksi current yang berstatus `DRAFT`. Detail dan respons create/upload/PATCH draft mengembalikan pasangan `latest_version_id` dan `draft_revision` yang diambil bersama metadata. Hilangkan field revision jika respons memproyeksikan versi lain. Detail dokumen memakai proyeksi yang sama. Jika current tersembunyi dan pointer published kosong, dokumen dikeluarkan dari list/total dan detail mengembalikan `404`. Riwayat dan download versi spesifik berangkat dari scope dokumen aktif, lalu memeriksa izin tiap versi secara independen dari proyeksi detail. Actor dengan assignment historis non-`CANCELLED` dan izin yang masih berlaku dapat mengakses versi lama yang ditugaskan meski detail `404`. Viewer hanya mendapat versi pada pointer published.
 
-Proyeksi draft menggunakan metadata kerja. Proyeksi pending, approved, atau rejected menggunakan snapshot pengajuan yang cocok dengan versi dan statusnya. Filter judul, kategori, dan metadata serta total membaca proyeksi yang sama. `code` dan `folder_id` tetap berasal dari dokumen.
+Semua proyeksi membaca kolom pada satu baris `document_versions` yang terpilih, apa pun statusnya. Karena setiap versi menyimpan isinya sendiri dan membeku sejak submit, tidak ada percabangan `CASE` per status dan tidak ada join ke approval untuk isi. Filter judul, kategori, dan metadata serta total membaca proyeksi yang sama. `code` dan `folder_id` tetap berasal dari dokumen.
 
-Ukur list, filter, dan total dengan `EXPLAIN (ANALYZE, BUFFERS)` pada dataset yang mewakili jumlah dokumen dan distribusi departemen. Pakai indeks unik `(document_id, version_no)` untuk riwayat per dokumen dalam urutan menurun. Tambahkan `pg_trgm` atau indeks tambahan ketika query plan dan latency menunjukkan kebutuhan. `ILIKE '%...%'` pada ekspresi `CASE` tidak memakai indeks trigram biasa. Jika pengukuran menunjukkan masalah, siapkan kolom pencarian tersimpan atau `tsvector` per versi, dan batasi `page * limit` atau beralih ke keyset pagination.
+Ukur list, filter, dan total dengan `EXPLAIN (ANALYZE, BUFFERS)` pada dataset yang mewakili jumlah dokumen dan distribusi departemen. Pakai indeks unik `(document_id, version_no)` untuk riwayat per dokumen dalam urutan menurun. Tambahkan indeks trigram (`pg_trgm`, GIN) pada `document_versions(title)` dan `documents(code)` di M03 bila query plan dan latency menunjukkan kebutuhan. Pencocokan metadata bersifat exact-match agar memakai GIN. Pencarian substring pada nilai metadata tidak didukung di v1.0. Batasi `page * limit` atau beralih ke keyset pagination bila offset besar terukur lambat.
 
 **Pembagian milestone:** M01 menyediakan `GET /documents` dasar (pagination dan scope departemen, proyeksi current/published) tanpa `q`, filter metadata, dan `sort`. M03 menambahkan parameter filter, sort, indeks, dan pengukuran query plan.
 
@@ -961,7 +944,7 @@ Mode direktori `eligible_approvers=true` hanya menyertakan user aktif di departe
 | Method | Endpoint | Fungsi |
 |---|---|---|
 | POST | `/documents/:id/submit` | Ajukan current draft yang cocok dengan `version_id` dan `draft_revision` ke approver independen |
-| GET | `/approvals/tasks` | List approval assigned ke user beserta `version_id`, `version_no`, dan `review_snapshot` yang diotorisasi |
+| GET | `/approvals/tasks` | List approval assigned ke user beserta `version_id`, `version_no`, dan `review_snapshot` (judul, deskripsi, kategori, metadata, dan `sha256` dari versi yang dibekukan) yang diotorisasi |
 | GET | `/documents/:id/approvals` | Approval history dokumen |
 | POST | `/approvals/:id/approve` | Approve pending request |
 | POST | `/approvals/:id/reject` | Reject pending request + reason |
@@ -975,7 +958,8 @@ Mode direktori `eligible_approvers=true` hanya menyertakan user aktif di departe
 | GET | `/audit-logs` | Audit lintas dokumen, admin only |
 | GET | `/health/live` | Process alive |
 | GET | `/health/ready` | DB + MinIO dependencies reachable |
-| GET | `/swagger/*any` | Swagger UI (atur keamanan pada production) |
+| GET | `/swagger/*any` | Swagger UI dari `api/openapi.yaml` (atur keamanan pada production) |
+| GET | `/metrics` | Metrik Prometheus (M03). Tidak ditayangkan di listener publik, hanya dari jaringan internal |
 
 Kedua endpoint audit berpaginasi (`page`, `limit` default 20 maksimum 100) dan diurutkan `created_at DESC, id DESC`. `/audit-logs` menerima filter `actor_id`, `action`, `resource_type`, `from`, dan `to` (UTC). Filter memakai indeks `idx_audit_time`, `idx_audit_actor_time`, dan `idx_audit_resource_time`.
 
@@ -983,10 +967,10 @@ Kedua endpoint audit berpaginasi (`page`, `limit` default 20 maksimum 100) dan d
 
 | Milestone | Endpoint |
 |---|---|
-| M01 | `/auth/*`, `/me`, `/departments`, `GET /users?eligible_approvers=true`, `PATCH /users/:id`, `POST /users/:id/password-reset`, `POST /documents` (tanpa `folder_id`), `GET /documents` (list dasar dengan pagination), `GET /documents/:id`, kedua download, `POST /documents/:id/submit`, `GET /approvals/tasks`, approve, reject, `/health/*` |
+| M01 | `/auth/*`, `/me`, `/departments`, `GET /users?eligible_approvers=true`, `PATCH /users/:id`, `POST /users/:id/password-reset`, `POST /documents` (tanpa `folder_id`), `GET /documents` (list dasar dengan pagination), `GET /documents/:id`, kedua download, `POST /documents/:id/submit`, `GET /approvals/tasks`, approve, reject, `/health/*`. Seluruhnya sudah tercantum di `api/openapi.yaml` sebelum handler ditulis |
 | M02 | `POST/GET /users`, `/folders`, `folder_id` pada upload, `PATCH` dan `DELETE /documents/:id`, `POST` dan `GET /documents/:id/versions`, cancel, `GET /documents/:id/approvals`, `GET /documents/:id/audits`, `GET /audit-logs` |
-| M03 | Filter dan search pada `GET /documents`, indeks, reconciliation read-only |
-| M04 | Swagger UI, Postman penuh, `make demo` |
+| M03 | Filter dan search pada `GET /documents`, indeks, `/metrics`, reconciliation read-only |
+| M04 | Swagger UI, Postman diturunkan dari spec, `make demo` |
 
 ### 13.6 Request samples
 
@@ -1085,174 +1069,45 @@ Error:
 | 415 | Media type tidak diizinkan |
 | 429 | `LOGIN_RATE_LIMITED` (throttle login) atau `UPLOAD_CAPACITY_EXCEEDED` (slot upload penuh) |
 | 500 | Unexpected server error, detail internal tidak terekspos |
-| 503 | Dependency not ready atau unduhan gagal menyimpan audit (`AUDIT_UNAVAILABLE`) |
+| 503 | Dependency not ready, unduhan gagal menyimpan audit (`AUDIT_UNAVAILABLE`), atau antrean hashing password penuh (`SERVICE_BUSY`) |
 
 Untuk route per-resource, lakukan auth dan validasi format input, lalu tentukan visibilitas target sebelum mengembalikan error permission tindakan atau konflik state. Terapkan kembali scope dan state di bawah lock untuk mutasi. Gunakan `DOCUMENT_NOT_FOUND` pada route dokumen/versi dan `NOT_FOUND` pada route per-resource lainnya jika resource tidak ada atau tidak terlihat. Pada approval yang terlihat, actor yang tidak ditugaskan menerima `403 APPROVAL_NOT_ASSIGNED` untuk tindakan keputusan. Jangan cantumkan metadata atau alasan visibilitas pada `404`; `request_id` tetap berbeda per request. Gagal baca awal MinIO setelah otorisasi menghasilkan `503 STORAGE_UNAVAILABLE`. Jika pembacaan awal berhasil tetapi audit gagal atau commit belum terkonfirmasi, gunakan `503 AUDIT_UNAVAILABLE`.
 
-**Error codes stabil:** `VALIDATION_ERROR`, `INVALID_CREDENTIALS`, `FORBIDDEN`, `NOT_FOUND`, `DOCUMENT_NOT_FOUND`, `DOCUMENT_NOT_PUBLISHED`, `DOCUMENT_PENDING_APPROVAL`, `VERSION_CONFLICT`, `APPROVAL_NOT_ASSIGNED`, `APPROVAL_ALREADY_DECIDED`, `INVALID_APPROVAL_STATE`, `FILE_TOO_LARGE`, `UNSUPPORTED_FILE_TYPE`, `STORAGE_UNAVAILABLE`, `AUDIT_UNAVAILABLE`, `FOLDER_NOT_EMPTY`, `UPLOAD_COMMIT_UNKNOWN`, `UPLOAD_IDEMPOTENCY_CONFLICT`, `UPLOAD_CAPACITY_EXCEEDED`, `LOGIN_RATE_LIMITED`.
+**Error codes stabil:** `VALIDATION_ERROR`, `INVALID_CREDENTIALS`, `FORBIDDEN`, `NOT_FOUND`, `DOCUMENT_NOT_FOUND`, `DOCUMENT_NOT_PUBLISHED`, `DOCUMENT_PENDING_APPROVAL`, `VERSION_CONFLICT`, `APPROVAL_NOT_ASSIGNED`, `APPROVAL_ALREADY_DECIDED`, `INVALID_APPROVAL_STATE`, `FILE_TOO_LARGE`, `UNSUPPORTED_FILE_TYPE`, `STORAGE_UNAVAILABLE`, `AUDIT_UNAVAILABLE`, `FOLDER_NOT_EMPTY`, `UPLOAD_COMMIT_UNKNOWN`, `UPLOAD_IDEMPOTENCY_CONFLICT`, `UPLOAD_CAPACITY_EXCEEDED`, `LOGIN_RATE_LIMITED`, `SERVICE_BUSY`.
 
 Validasi memakai `400 VALIDATION_ERROR` secara konsisten, termasuk kedalaman folder, kebijakan password, dan field yang hilang atau tidak valid. Doxera tidak memakai `422`. Pada approval yang tidak terlihat bagi actor, kembalikan `404 NOT_FOUND` yang identik dengan approval yang tidak ada (§8.3).
 
 ---
 
-## 14. Code Contracts dan Dependency Injection
+## 14. Kontrak Port dan Dependency Injection
 
-Kode di bawah adalah **contoh bentuk interface**, bukan implementasi lengkap/siap compile.
+Port didefinisikan di sisi usecase (`internal/usecase/port`). Adapter PostgreSQL dan MinIO mengimplementasikannya, dan `bootstrap` merakit semuanya secara manual. Bentuk akhir tanda tangan metode ditetapkan saat implementasi. Tabel berikut adalah kontrak minimum.
 
-### 14.1 Domain entity (tanpa framework)
+| Port | Tanggung jawab | Catatan |
+|---|---|---|
+| Repository per agregat: `Document`, `Version`, `Approval`, `Folder`, `User`, `Session`, `Audit` | Query terparameter, row lock, pagination | Metode yang membutuhkan lock hanya dapat dipanggil dengan executor transaksi |
+| `ObjectStorage` | `Put`, `Get`, `Delete`, dan `Stat` untuk object immutable berkunci unik | Tidak mengenal aturan bisnis. Backend kompatibel S3 lain dapat menggantikan MinIO |
+| `TxManager` | `WithinTx(ctx, fn)` mengembalikan hasil `Committed`, `RolledBack`, atau `CommitUnknown` beserta error | Lihat di bawah |
+| `Clock` | Waktu aplikasi agar tes deterministik | Keputusan kedaluwarsa sesi memakai waktu PostgreSQL |
+| `PasswordHasher`, `TokenIssuer` | Argon2id dan JWT HS256 | Hashing dibatasi semaphore (§8.1) |
 
-```go
-package domain
+Domain (`internal/domain`) berisi entity, status versi (`DRAFT`, `PENDING_APPROVAL`, `APPROVED`, `REJECTED`), aturan murni, dan typed error. Package ini tidak mengimpor Gin, pgx, atau SDK MinIO. Controller memiliki interface usecase yang sempit sendiri, dan memetakan hasil serta typed error ke HTTP lewat satu error mapper. DTO HTTP tidak dipakai sebagai entity domain.
 
-import "time"
+**TxManager:** pada implementasi PostgreSQL, `WithinTx` membuat `pgx.Tx` dan meneruskannya lewat repository atau executor yang terikat transaksi secara eksplisit. Jangan sembunyikan transaction handle di variabel global, dan jangan menjadikan `context.Context` sebagai penyimpan data generik tanpa kontrak internal yang jelas. Pilih satu mekanisme transaksi dan pakai konsisten. Bedakan hasil `Committed`, `RolledBack` (termasuk commit yang belum dikirim), dan `CommitUnknown`. Hanya `RolledBack` yang boleh memicu kompensasi MinIO. Jangan klasifikasikan seluruh error `Commit` sebagai rollback.
 
-type VersionStatus string
-
-const (
-    VersionDraft    VersionStatus = "DRAFT"
-    VersionPending  VersionStatus = "PENDING_APPROVAL"
-    VersionApproved VersionStatus = "APPROVED"
-    VersionRejected VersionStatus = "REJECTED"
-)
-
-type Document struct {
-    ID                 string
-    DepartmentID       string
-    OwnerID            string
-    Title              string
-    CurrentVersionID   string
-    PublishedVersionID *string
-    CreatedAt          time.Time
-}
-```
-
-### 14.2 Port interfaces
-
-```go
-package port
-
-import (
-    "context"
-    "io"
-
-    "doxera/internal/domain"
-)
-
-type DocumentRepository interface {
-    GetByID(ctx context.Context, documentID string) (*domain.Document, error)
-    // Methods yang perlu transactional row lock harus memakai executor transaction.
-}
-
-type ObjectStorage interface {
-    Put(ctx context.Context, key string, body io.Reader, size int64, mime string) error
-    Get(ctx context.Context, key string) (io.ReadCloser, error)
-    Delete(ctx context.Context, key string) error
-}
-
-type TxOutcome uint8
-
-const (
-    CommitUnknown TxOutcome = iota
-    Committed
-    RolledBack
-)
-
-type TxManager interface {
-    WithinTx(ctx context.Context, fn func(ctx context.Context) error) (TxOutcome, error)
-}
-```
-
-**TxManager implementation detail:** pada implementasi PostgreSQL, `WithinTx` membuat `pgx.Tx`, meneruskannya lewat transaction-scoped repository/executor yang eksplisit. Jangan sembunyikan transaction handle di global variable, dan jangan menganggap `context.Context` sebagai generic data store tanpa kontrak internal yang jelas. Pilih satu mekanisme transaksi dan pakai konsisten. Bedakan hasil `Committed`, `RolledBack` (termasuk commit belum dikirim), dan `CommitUnknown`; hanya `RolledBack` boleh memicu kompensasi MinIO. Jangan klasifikasikan seluruh error `Commit` sebagai rollback.
-
-### 14.3 Usecase
-
-```go
-package document
-
-import (
-    "context"
-    "doxera/internal/usecase/port"
-)
-
-type Usecase struct {
-    documents port.DocumentRepository
-    storage   port.ObjectStorage
-    tx        port.TxManager
-    // versions, authz, audit, clock, logger omitted for brevity
-}
-
-func NewUsecase(
-    documents port.DocumentRepository,
-    storage port.ObjectStorage,
-    tx port.TxManager,
-) *Usecase {
-    return &Usecase{documents: documents, storage: storage, tx: tx}
-}
-
-func (u *Usecase) GetDocument(ctx context.Context, actorID, id string) error {
-    // load actor permissions + scoped document, apply business rules
-    return nil
-}
-```
-
-### 14.4 Controller
-
-```go
-package http
-
-import (
-    "context"
-    "net/http"
-
-    "github.com/gin-gonic/gin"
-)
-
-type DocumentUsecase interface {
-    GetDocument(ctx context.Context, actorID, id string) error
-}
-
-type DocumentController struct {
-    usecase DocumentUsecase
-}
-
-func (h *DocumentController) Get(c *gin.Context) {
-    actorID := c.GetString("actor_id") // set by trusted authentication middleware
-    err := h.usecase.GetDocument(c.Request.Context(), actorID, c.Param("id"))
-    if err != nil {
-        writeDomainError(c, err) // centralized error translation
-        return
-    }
-    c.JSON(http.StatusOK, gin.H{"data": "example"})
-}
-```
-
-Gunakan typed result pada implementasi nyata, bukan dummy `"example"`; kode singkat ini hanya memperlihatkan dependency direction.
-
-### 14.5 Repository
-
-```go
-package postgres
-
-// Repository mengimplementasikan port.DocumentRepository.
-// SQL ditulis memakai pgxpool/transaction-scoped executor.
-// Gunakan parameterized queries, explicit errors, dan context cancellation.
-// SELECT ... FOR UPDATE hanya dipakai di dalam transaction scope.
-```
-
-### 14.6 Bootstrap dependencies
+### 14.1 Urutan bootstrap
 
 ```text
 main.go
-  └── LoadConfig
+  └── LoadConfig (gagal cepat bila invalid)
       └── InitLogger
-          └── InitPGXPool + Run/CheckMigrations
-              └── InitMinIOClient
+          └── InitPGXPool + CheckMigrations
+              └── InitObjectStorage (MinIO/S3)
                   └── NewPostgresRepositories
-                      └── NewMinIOStorage
-                          └── NewUsecases(repos, storage, tx, logger)
-                              └── NewControllers(usecases)
-                                  └── RegisterGinRoutes + Middleware
-                                      └── HTTPServer.ListenAndServe
+                      └── NewUsecases(repos, storage, tx, hasher, tokens, clock, logger)
+                          └── NewControllers(usecases)
+                              └── RegisterGinRoutes + Middleware (request ID, recovery, auth)
+                                  └── HTTPServer.ListenAndServe + graceful shutdown
 ```
 
 ---
@@ -1319,9 +1174,10 @@ Log request start/end, action start/end, dependency failure, SQL conflict, MinIO
 ### 15.4 Health and graceful shutdown
 
 - M01: `/health/live` memberi `200` saat proses HTTP bisa merespons, tanpa probe dependency.
-- M01: `/health/ready` menjalankan ping PostgreSQL dan probe baca ringan yang terautentikasi pada bucket privat dengan service account API. Pakai timeout pendek pada kedua probe. Kembalikan `200` hanya jika keduanya berhasil dan `503` setelah timeout, akses ditolak, atau dependency gagal. Probe tidak menulis object, tidak memerlukan akun demo dari seed, dan tidak mengeluarkan detail kredensial atau error internal.
-- M03 memperluas tes outage dan graceful shutdown: hentikan penerimaan request baru, turunkan readiness saat draining, tunggu request in-flight dengan batas waktu, lalu tutup HTTP server dan DB pool.
-- Gunakan timeout terpisah untuk HTTP read headers, request, DB, dan storage; hindari request menggantung tanpa batas.
+- M01: `/health/ready` menjalankan ping PostgreSQL dan probe baca ringan yang terautentikasi pada bucket privat dengan service account API. Pakai timeout pendek pada kedua probe. Kembalikan `200` hanya jika keduanya berhasil dan `503` setelah timeout, akses ditolak, atau dependency gagal. Hasil probe di-cache 5 detik agar polling orchestrator tidak membebani PostgreSQL dan storage. Probe tidak menulis object, tidak memerlukan akun demo dari seed, dan tidak mengeluarkan detail kredensial atau error internal.
+- M01: graceful shutdown. Saat menerima SIGTERM, turunkan readiness ke `503`, berhenti menerima koneksi baru, tunggu request in-flight sampai `HTTP_SHUTDOWN_TIMEOUT` (default 30 detik), lalu tutup HTTP server dan DB pool. Unduhan streaming yang masih berjalan setelah batas itu diputus dan dicatat di log.
+- M03 menambahkan tes outage readiness dan skenario shutdown saat ada unduhan streaming dan upload aktif.
+- Gunakan timeout terpisah untuk HTTP read headers (`HTTP_READ_HEADER_TIMEOUT`, default 5 detik), request, DB, dan storage; hindari request menggantung tanpa batas.
 
 ---
 
@@ -1340,7 +1196,12 @@ Log request start/end, action start/end, dependency failure, SQL conflict, MinIO
 | Filename/path traversal | Random object key, sanitized download filename |
 | Data disclosure in error | Consistent domain error, no SQL/MinIO internals in HTTP |
 | Cross-origin abuse | CORS allowlist; avoid wildcard dengan credentials |
-| Excessive request load | Body limit, timeouts, rate limit auth/upload (hardening) |
+| Excessive request load | Body limit, `ReadHeaderTimeout` pendek, slot upload, dan throttle login. Rate limit umum per route masuk hardening |
+| Brute force login | Throttle IP + email (§8.1), Argon2id, dan audit `AUTH_LOGIN_FAILED` |
+| Enumerasi email lewat login | Respons `401` identik dan verifikasi hash tiruan untuk email yang tidak ada |
+| Kehabisan memori lewat hashing | Semaphore `AUTH_HASH_CONCURRENCY` dan `503 SERVICE_BUSY` bila antre terlalu lama |
+| JWT algorithm confusion | Verifier hanya menerima HS256 dan secret minimal 32 byte |
+| ZIP bomb pada DOCX | Batas ukuran setelah dekompresi dan jumlah entri (§9.6) |
 
 **Deployment security:** `.env` tidak di-commit, `.env.example` tanpa secret asli; bucket nonpublic; user service MinIO least privilege; credential rotation documented; TLS/reverse proxy untuk environment terakses jaringan.
 
@@ -1364,6 +1225,7 @@ flowchart LR
 2. Setelah `init-db-role` sukses, service `migrate` menjalankan SQL versioned dan keluar `0` jika sukses atau tidak ada perubahan. Migrasi memiliki objek skema dan memberikan grant eksplisit ke `doxera_api`. Pada bootstrap, runtime bisa membaca `departments`. Saat `audit_logs` dibuat, beri `INSERT` dan `SELECT` tanpa grant mutasi lain atau ownership. Error job keluar nonnol dengan log teredaksi.
 3. Setelah MinIO sehat, service `init-bucket` memakai kredensial root untuk memastikan bucket privat dan service account API dengan akses terbatas pada bucket itu. Probe/API memakai service account. Init aman dijalankan ulang. Kredensial root tidak diteruskan ke API.
 4. `api` menunggu `migrate` dan `init-bucket` dengan `condition: service_completed_successfully`. Kegagalan `init-db-role` juga menahan API lewat dependensi migrasi. Periksa `docker compose ps -a` dan `docker compose logs init-db-role migrate init-bucket`. Uji dari volume kosong, upgrade dari migrasi 000001, startup ulang, dan kegagalan masing-masing job pada project Compose terisolasi.
+5. **Hardening container API:** image multi-stage dengan base image dipin pada digest, proses berjalan sebagai user non-root, filesystem root read-only dengan `tmpfs` untuk direktori staging upload (ukuran minimal `MAX_CONCURRENT_UPLOADS` kali `MAX_UPLOAD_BYTES`), dan `no-new-privileges`. Console MinIO hanya untuk development.
 
 ### 17.2 Environment variables
 
@@ -1371,8 +1233,12 @@ flowchart LR
 APP_ENV=development
 HTTP_HOST=0.0.0.0
 HTTP_PORT=8080
+HTTP_READ_HEADER_TIMEOUT=5s
 HTTP_READ_TIMEOUT=60s
 HTTP_WRITE_TIMEOUT=300s
+HTTP_SHUTDOWN_TIMEOUT=30s
+# Kosong = pakai alamat koneksi langsung. Isi CIDR proxy tepercaya (pisahkan koma) agar X-Forwarded-For dipakai.
+TRUSTED_PROXIES=
 POSTGRES_DB=doxera
 POSTGRES_USER=doxera
 POSTGRES_PASSWORD=replace-with-local-db-password
@@ -1384,6 +1250,8 @@ JWT_ACCESS_TTL=15m
 JWT_REFRESH_TTL=168h
 LOGIN_MAX_ATTEMPTS=5
 LOGIN_WINDOW=15m
+LOGIN_THROTTLE_MAX_KEYS=10000
+AUTH_HASH_CONCURRENCY=2
 # Seed (make seed). Kosong berarti seed menolak berjalan.
 SEED_ADMIN_PASSWORD=
 SEED_DEMO_PASSWORD=
@@ -1400,11 +1268,13 @@ MAX_CONCURRENT_UPLOADS=4
 LOG_LEVEL=info
 ```
 
-`HTTP_READ_TIMEOUT` dan `HTTP_WRITE_TIMEOUT` berlaku global untuk semua route, tanpa timeout per route. Batas tulis 300 detik membatasi lama satu unduhan streaming dan harus disesuaikan jika file atau jaringan lebih lambat. Throttle login (`LOGIN_MAX_ATTEMPTS`, `LOGIN_WINDOW`) dihitung per instance di memori.
+`HTTP_READ_TIMEOUT` dan `HTTP_WRITE_TIMEOUT` berlaku global untuk semua route, tanpa timeout per route. `HTTP_READ_HEADER_TIMEOUT` tetap pendek agar koneksi yang mengirim header lambat tidak menahan slot. Batas tulis 300 detik membatasi lama satu unduhan streaming dan harus disesuaikan jika file atau jaringan lebih lambat. Throttle login (`LOGIN_MAX_ATTEMPTS`, `LOGIN_WINDOW`) dihitung per instance di memori.
 
 Contoh hanya untuk local development. Production harus memakai secret manager atau deployment secret yang sesuai, TLS, backup, dan opsi enkripsi storage.
 
 ### 17.3 Makefile commands
+
+Makefile membutuhkan GNU make. Pengguna Windows memakai Git Bash atau WSL, atau memasang make (misalnya `choco install make`).
 
 ```text
 make dev               # docker compose up --build
@@ -1415,23 +1285,26 @@ make seed              # buat admin dan akun demo. Wajib SEED_ADMIN_PASSWORD/SEE
 make test              # go test ./...
 make test-integration  # run integration tests against disposable services
 make lint              # golangci-lint run
-make swagger           # regenerate Swagger docs from annotations
+make openapi-check     # validasi api/openapi.yaml dan cocokkan dengan route Gin yang terdaftar
+make demo              # jalankan skenario §24 secara otomatis (M04)
 make build             # compile binary
-make check             # lint + test + build + API artifact check
+make check             # lint + test + build + openapi-check
 ```
 
 **Note:** `migrate-down` tidak boleh otomatis dilakukan di production. Setiap perubahan schema harus melalui migration bernomor.
 
 ### 17.4 CI pipeline
 
-Trigger PR/push ke `main`:
+CI aktif sejak M01 dan berjalan pada PR serta push ke `main`:
 
-1. `gofmt` + `go vet` + lint.
-2. Unit tests + race detector bila feasible.
-3. Start PostgreSQL + MinIO disposable; migration + integration tests.
-4. Build binary / Docker image.
-5. Cek Swagger artifacts dan Postman collection sinkron dengan endpoint terdaftar.
-6. Secret scan + dependency scan (opsional recommended).
+1. `gofmt`, `go vet`, dan `golangci-lint` (termasuk `gosec`).
+2. Unit test dengan race detector.
+3. Integration test dengan `testcontainers-go` (PostgreSQL dan MinIO/S3 sementara), termasuk migrasi up/down.
+4. `govulncheck`, scan image (misalnya Trivy), dan secret scan.
+5. Build binary dan image Docker (non-root).
+6. `make openapi-check`: spec valid dan cocok dengan route yang terdaftar.
+
+M04 menambahkan job rilis: tag `v1.0.0` menerbitkan image ke GHCR dan changelog.
 
 ---
 
@@ -1482,6 +1355,7 @@ Dependency database dan MinIO diganti dengan fake/mock interface.
 ### 18.2 Integration tests
 
 - Repository with PostgreSQL: FK, unique version number, partial unique pending request, pagination, department-scope query.
+- Semua integration test memakai `testcontainers-go`, bukan Compose bersama, sehingga setiap suite memegang database dan bucket sendiri.
 - MinIO adapter: put/get/delete, non-public bucket, integrity check.
 - Migration up/down on disposable DB.
 - HTTP Gin endpoints via `httptest`: auth middleware, form upload, validation, response codes.
@@ -1508,17 +1382,18 @@ Roadmap memakai pendekatan **jalur tipis dulu**: M01 membuktikan alur inti (logi
 
 **Deliverables:**
 
-- Project setup, config, DI, structured logging, Docker Compose.
+- Project setup, config (gagal cepat bila invalid), DI, structured logging, middleware request ID, graceful shutdown, Docker Compose.
+- CI sejak commit pertama (§17.4) dan `api/openapi.yaml` untuk seluruh endpoint M01, ditulis sebelum handler.
 - Akun PostgreSQL runtime terpisah, migrasi skema inti, seed role/permission (migrasi), dan `cmd/seed` untuk admin serta akun demo (dua approver per departemen demo).
 - Auth JWT, refresh/logout dengan pengecekan `sid`, throttle login, `PATCH /users/:id` (status/role) dan `POST /users/:id/password-reset` dengan pencabutan token, serta direktori approver.
 - Upload dokumen v1 tanpa folder (`folder_id` kosong) via MinIO dengan receipt idempotensi, kode dokumen, kompensasi hanya setelah rollback terkonfirmasi, dan penanganan commit tidak pasti.
 - List dasar (pagination, scope departemen) dan detail dokumen dengan proyeksi current/published.
-- Submit dengan snapshot, `GET /approvals/tasks`, approve, dan reject.
+- Submit yang membekukan versi, `GET /approvals/tasks`, approve, dan reject.
 - Unduhan published dan versi tertentu dengan commit audit sebelum byte file.
 - Audit transaksional untuk create dokumen, submit, approve, reject, dan mutasi user. Health probe `/health/live` dan `/health/ready` sebelum seed.
 - Panduan `README` dan quickstart yang bisa dijalankan.
 
-**Done when:** setup dari README berhasil dari volume kosong; skenario login → upload → submit → approve → unduh berjalan; dokumen lintas departemen tersembunyi dengan `404`; insert audit yang gagal me-rollback metadata serta receipt upload; logout dan reset password langsung menolak token lama; integration test database/storage berjalan.
+**Done when:** CI hijau; setup dari README berhasil dari volume kosong; skenario login → upload → submit → approve → unduh berjalan; dokumen lintas departemen tersembunyi dengan `404`; insert audit yang gagal me-rollback metadata serta receipt upload; logout dan reset password langsung menolak token lama; integration test database/storage berjalan.
 
 ### Milestone 02 — Revisi, folder, metadata, dan konkurensi
 
@@ -1539,7 +1414,7 @@ Roadmap memakai pendekatan **jalur tipis dulu**: M01 membuktikan alur inti (logi
 
 - PostgreSQL metadata search, filtering, indexes, pagination. List dasar dengan pagination sudah ada sejak M01. M03 menambahkan `q`, filter, sort, dan indeks, serta mengukur query plan.
 - Laporan reconciliation read-only untuk orphan atau referensi object yang hilang, beserta tes diagnosis. Kompensasi upload sudah tersedia sejak M01.
-- Request ID, tes outage terhadap readiness M01, graceful shutdown, dan pengujian timeout.
+- Tes outage terhadap readiness M01, tes shutdown dengan unduhan dan upload aktif, pengujian timeout, dan endpoint `/metrics` (request, latency per route, upload, approval, kegagalan storage, pool DB).
 - Performance smoke test untuk list, search, dan total dengan dataset representatif dan pemeriksaan query plan.
 
 **Done when:** search dan total hanya memakai versi yang terlihat, termasuk saat current draft berubah. Laporan reconciliation mendeteksi kandidat orphan tanpa menghapus object atau mengganggu upload aktif.
@@ -1548,8 +1423,8 @@ Roadmap memakai pendekatan **jalur tipis dulu**: M01 membuktikan alur inti (logi
 
 **Deliverables:**
 
-- Swagger annotations seluruh endpoint + Postman collection konsisten.
-- CI lint/test/build/integration.
+- Swagger UI dari `api/openapi.yaml` dan Postman collection diturunkan dari spec (CI memeriksa keduanya sinkron).
+- Job rilis: tag `v1.0.0` menerbitkan image ke GHCR. CI dasar sudah ada sejak M01.
 - `.env.example` sinkron dengan loader konfigurasi, security notes, deployment guide, architecture diagram.
 - API examples, seed demo users, demo scenario, dan `make demo` yang menjalankan skenario §24 secara otomatis.
 - `CHANGELOG.md`, sample PR workflow, release `v1.0.0`.
@@ -1574,14 +1449,15 @@ Dokumentasi berikut disiapkan secara bertahap dan harus tetap sinkron dengan imp
 |---|---|---|
 | `README.md` | Semua | Overview, cakupan, batasan, tautan |
 | `SYSTEM_DESIGN.md` (root) | Backend contributor | Arsitektur, data model, rules, tradeoffs |
-| `docs/reference/api.md` | API consumer | Auth, endpoint, contoh, respons |
+| `api/openapi.yaml` | API consumer | Kontrak HTTP utama. Dibuat di M01 sebelum handler |
+| `docs/reference/api.md` | API consumer | Ringkasan naratif kontrak, contoh, dan aturan lintas endpoint. Sampai `api/openapi.yaml` ada, berkas ini adalah rujukan |
 | `docs/reference/errors.md` | API consumer | Status HTTP dan error code |
 | `docs/reference/database.md` | Backend contributor | Invarian skema, locking, konsistensi storage |
 | `docs/reference/configuration.md` | Operator | Variabel lingkungan |
 | `docs/guides/*.md` | User | Autentikasi, upload dan versi, approval, folder dan metadata, pencarian |
 | `docs/getting-started/*.md` | User | Instalasi dan panduan cepat |
 | `docs/operations/*.md` | Operator | Deployment, pemantauan, keamanan, pemecahan masalah |
-| `docs/ai/*.md` | Contributor | Paket kerja, matriks verifikasi, catatan keputusan (ADR), worklog |
+| `docs/ai/*.md` | Contributor | Matriks verifikasi, catatan keputusan (ADR), worklog |
 | `docs/postman/Doxera.postman_collection.json` | API consumer | Semua request tersusun per module |
 | `docs/postman/Doxera.local.postman_environment.json` | API consumer | Base URL dan contoh variabel non-secret |
 | `CHANGELOG.md` | Semua | Perubahan antar release |
@@ -1593,34 +1469,32 @@ Dokumentasi berikut disiapkan secara bertahap dan harus tetap sinkron dengan imp
 1. Implementasikan controller, usecase, repository/port seperlunya.
 2. Tambahkan request validation, permission policy, dan error mapping.
 3. Tambahkan unit/integration test untuk happy/negative path.
-4. Update Swagger annotations + generate artifacts.
-5. **Update Postman Collection** di folder modul terkait, termasuk contoh sukses/error.
+4. Update `api/openapi.yaml` lebih dulu, lalu jalankan `make openapi-check`.
+5. Perbarui Postman collection (diturunkan dari spec) di folder modul terkait, termasuk contoh sukses/error.
 6. Update `docs/reference/api.md` dan panduan di `docs/guides` jika perilaku user berubah.
 7. Pastikan PR/CI lulus.
 
-**Swagger adalah kontrak dokumentasi utama**; Postman merupakan koleksi praktis untuk pengujian manual. Jangan biarkan keduanya berbeda.
+**`api/openapi.yaml` adalah kontrak HTTP utama.** Swagger UI menyajikannya dan Postman diturunkan darinya untuk pengujian manual. CI menolak perubahan route yang tidak ada di spec.
 
 ---
 
-## 21. Vibe Coding / AI-Assisted Development Guardrails
+## 21. Panduan Pengembangan
 
-Agar pengembangan berbantuan AI tetap terkendali:
-
-1. **Satu milestone → satu module/task kecil → satu PR.** Jangan generate seluruh aplikasi sekaligus.
-2. Awali task dengan: target fitur, input/output, business rules, error codes, tabel terkait, dan acceptance test.
-3. Ikuti arah ketergantungan `controller → usecase → repository/port`. Tidak ada SQL/MinIO di controller.
-4. Tidak boleh menghilangkan department scope demi membuat test lolos.
-5. Setiap mutation harus membahas apakah perlu transaction dan audit.
-6. Object MinIO immutable. Jangan overwrite version lama.
+1. **Satu milestone, satu modul atau task kecil, satu PR.** Hindari PR yang mengubah banyak modul sekaligus.
+2. Awali task dengan target fitur, input/output, business rules, error codes, tabel terkait, dan acceptance test.
+3. Ikuti arah ketergantungan `controller → usecase → repository/port`. Tidak ada SQL atau SDK storage di controller.
+4. Jangan menghilangkan department scope demi membuat test lolos.
+5. Setiap mutation membahas apakah perlu transaction dan audit.
+6. Object MinIO immutable. Jangan overwrite versi lama.
 7. Gunakan parameterized SQL, context propagation, clean errors, dan struktur yang konsisten.
-8. Tambahkan migration (up/down bila aman) dan integration test setiap mengubah schema.
-9. Pastikan `current_version_id` dan `published_version_id` benar di semua transition.
-10. Jangan menambah Redis, RabbitMQ, microservice, atau library besar tanpa kebutuhan dan keputusan desain tertulis.
-11. Setiap endpoint baru: test + Swagger + Postman + dokumentasi pengguna bila relevan.
-12. Jangan commit secrets, file dokumen nyata/sensitif, temporary file, atau credentials.
-13. Sebelum merge: `make check` + jalankan minimal satu flow end-to-end.
+8. Setiap perubahan schema disertai migration (up/down bila aman) dan integration test.
+9. Pastikan `current_version_id` dan `published_version_id` benar di semua transisi.
+10. Jangan menambah Redis, RabbitMQ, microservice, atau library besar tanpa kebutuhan dan keputusan tertulis.
+11. Setiap endpoint baru: `api/openapi.yaml`, test, Postman, dan dokumentasi pengguna bila relevan.
+12. Jangan commit secret, dokumen nyata/sensitif, file sementara, atau kredensial.
+13. Sebelum merge: `make check` dan jalankan minimal satu flow end-to-end.
 
-### 21.1 Recommended task prompt template
+### 21.1 Template deskripsi task
 
 ```text
 Feature: <name>
@@ -1633,7 +1507,7 @@ Layers: Controller -> Usecase -> Repository/Storage Port
 Success response: <status + payload>
 Error responses: <codes>
 Tests: <unit, integration, concurrency cases>
-Docs to update: Swagger, Postman, docs/reference/api.md, docs/guides/*
+Docs to update: api/openapi.yaml, Postman, docs/reference/api.md, docs/guides/*
 Constraints: no unexpected dependencies; no cross-department access; no breaking changes
 ```
 
@@ -1647,10 +1521,11 @@ Untuk transparansi portfolio, keputusan penting dicatat di [`docs/ai/decisions.m
 |---|---|---|---|
 | ADR-001 | Modular Monolith | Fokus business logic, simple deployment | Belum independently scalable |
 | ADR-002 | PostgreSQL + pgx | Transaksi & row locking eksplisit | Lebih banyak SQL manual |
-| ADR-003 | MinIO private bucket | Binary di luar database; S3-compatible | Perlu handling partial failure. Repositori upstream MinIO tidak lagi dipelihara dan edisi komunitas hanya berupa source. Server dibangun dari source pada tag yang dipin dan risikonya (tanpa patch resmi, build lambat) diterima untuk v1.0. Akses lewat port `ObjectStorage` dan SDK S3 agar backend S3-compatible lain dapat menggantikannya |
+| ADR-003 | MinIO private bucket | Binary di luar database; S3-compatible | Perlu handling partial failure. Repositori upstream MinIO tidak lagi dipelihara dan edisi komunitas hanya berupa source. Server dibangun dari source pada tag yang dipin dan risikonya (tanpa patch resmi, build lambat) diterima untuk v1.0. Akses lewat port `ObjectStorage` dan SDK S3 agar backend S3-compatible lain dapat menggantikannya. Backend untuk Compose ditetapkan sebelum paket M01 / Bootstrap. Kriteria: image resmi dan masih dipelihara, bucket privat, key akses terbatas per bucket, kompatibel dengan SDK S3 yang dipakai, dan start tanpa build dari source |
 | ADR-004 | Single-step approval v1 | Business flow nyata tanpa workflow engine | Belum multi-stage |
 | ADR-005 | PostgreSQL search | Cukup untuk metadata search | Belum full-text OCR/file content |
 | ADR-006 | API streaming download | Authorization dan audit di backend | API menangani traffic download |
+| ADR-008 | Field bisnis dan metadata disimpan per versi (`document_versions`), dibekukan sejak `PENDING_APPROVAL` | Proyeksi current/published menjadi join ke satu baris versi tanpa `CASE` per status, tanpa salinan snapshot dan tanpa tabel metadata terpisah. Viewer v1 tidak terpengaruh edit draft v2 | Judul dan metadata tersimpan per versi (satu salinan tiap versi). Isi draft yang dibatalkan tidak diarsipkan terpisah. Pembekuan dijaga usecase, trigger penjaga opsional |
 | ADR-007 | Lookup actor dan sesi dari PostgreSQL pada setiap request yang dilindungi | Perubahan role, departemen, status akun, dan logout berlaku seketika tanpa daftar revokasi terpisah | JWT tidak lagi stateless penuh. Ada satu query tambahan per request dan DB menjadi dependensi autentikasi (`503` bila gagal, tanpa fallback ke claim). Bisa dikurangi dengan cache singkat di masa depan, dengan konsekuensi jendela keusangan |
 
 ---
@@ -1664,17 +1539,18 @@ Untuk transparansi portfolio, keputusan penting dicatat di [`docs/ai/decisions.m
 - Monitor orphan object dan dangling object references.
 - Jangan menganggap soft delete sebagai hard delete; kebijakan purge perlu definisi tersendiri.
 
-### 23.2 Observability yang cukup untuk middle backend
+### 23.2 Observability
 
-Metrik dasar yang dapat dihitung dari log/DB atau diinstrumentasi kemudian:
+Log JSON dengan `request_id` tersedia sejak M01. Metrik Prometheus pada `/metrics` (M03) dan berasal dari instrumentasi aplikasi:
 
-- Request count/latency/errors per route.
-- Upload success/failure + bytes uploaded.
+- Request count, latency, dan error per route.
+- Upload success/failure dan bytes uploaded.
 - Approval pending/approved/rejected.
-- MinIO failures/cleanup failures.
-- DB query latency dan connection pool utilization.
+- Kegagalan MinIO dan kegagalan cleanup.
+- Latency query dan utilisasi pool koneksi DB.
+- Login gagal dan throttle aktif.
 
-Prometheus/Grafana opsional bila M04 sudah solid; tidak wajib dipasang sejak awal.
+Endpoint `/metrics` tidak ditayangkan di listener publik. Grafana dan tracing OpenTelemetry opsional dan tidak wajib untuk v1.0.
 
 ### 23.3 Design limitations yang harus dinyatakan di README
 
@@ -1687,6 +1563,7 @@ Prometheus/Grafana opsional bila M04 sudah solid; tidak wajib dipasang sejak awa
 - `audit_logs` dan `upload_receipts` hanya bertambah. Retention dan purge ada di backlog M07.
 - Throttle login, slot upload, dan staging dihitung per instance, bukan antar instance.
 - Metadata versi yang sudah diputuskan hanya berubah lewat upload file baru.
+- Pencarian metadata memakai exact-match pada key dan value string. Pencarian substring pada nilai metadata tidak didukung.
 - Tidak ada notifikasi. Approver membaca `GET /approvals/tasks`.
 - Arsip dokumen, pemindahan folder, daftar role, dan ganti password mandiri belum tersedia.
 - MinIO upstream tidak lagi dipelihara (lihat ADR-003).
@@ -1740,7 +1617,8 @@ Setiap departemen demo memiliki minimal dua approver. Jika satu approver adalah 
 - [ ] Compensation dan orphan recovery didokumentasikan.
 - [ ] PostgreSQL migrations + seeder berjalan dari nol.
 - [ ] Unit test business rules penting dan integration test berjalan di CI.
-- [ ] Swagger dan Postman Collection sinkron dengan seluruh endpoint.
+- [ ] `api/openapi.yaml`, Swagger UI, dan Postman Collection sinkron dengan seluruh endpoint.
+- [ ] CI hijau pada `main` (lint, test, integration, `govulncheck`, scan image).
 - [ ] Docker Compose + `.env.example` + README quickstart dapat direproduksi.
 - [ ] Logout, nonaktif, dan reset password langsung menolak token lama. Throttle login aktif.
 - [ ] Seed tidak berisi password default dan menolak berjalan tanpa `SEED_*`.
