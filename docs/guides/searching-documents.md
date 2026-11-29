@@ -10,7 +10,7 @@ Gunakan `GET /api/v1/documents`. Hasil mengikuti permission, departemen, ownersh
 | `folder_id`, `category`, `owner_id` | Filter sesuai akses actor |
 | `latest_status` | Status current jika terlihat, atau status published sebagai fallback |
 | `has_published` | Filter dokumen dengan atau tanpa versi approved |
-| `metadata_key` dan `metadata_value` | Cari berdasarkan pasangan metadata |
+| `metadata_key` dan `metadata_value` | Cari berdasarkan pasangan metadata. Value dicocokkan persis (`region=Jakarta` tidak cocok dengan `Jakarta Selatan`) |
 | `page`, `limit` | Pagination dengan target default limit 20 dan maksimum 100 |
 | `sort` | Pilihan dari allowlist, misalnya `created_at_desc` atau `title_asc` |
 
@@ -25,4 +25,4 @@ curl --fail-with-body --get \
   http://localhost:8080/api/v1/documents
 ```
 
-Respons rancangan berisi `data`, `meta.page`, `meta.limit`, `meta.total`, dan `meta.total_pages`. Scope serta filter memakai versi yang terlihat sebelum pagination, termasuk pada total. Pencarian judul, kategori, dan metadata mengambil nilai kerja saat proyeksi berupa draft. Untuk versi yang sudah diajukan, pencarian memakai snapshot review dari versi yang sama. Jika current tersembunyi dan published kosong, hasil list, total, dan detail mengecualikan dokumen. Akses riwayat atau unduhan spesifik tetap diperiksa per versi dalam scope dokumen aktif. Lihat [desain pencarian](../../SYSTEM_DESIGN.md#12-search-design-tanpa-elasticsearch).
+Respons rancangan berisi `data`, `meta.page`, `meta.limit`, `meta.total`, dan `meta.total_pages`. Scope serta filter memakai versi yang terlihat sebelum pagination, termasuk pada total. Pencarian judul, kategori, dan metadata membaca isi versi yang terpilih untuk actor. Karena setiap versi menyimpan isinya sendiri, viewer tidak pernah menemukan dokumen berdasarkan judul atau metadata draft yang belum terlihat olehnya. Jika current tersembunyi dan published kosong, hasil list, total, dan detail mengecualikan dokumen. Akses riwayat atau unduhan spesifik tetap diperiksa per versi dalam scope dokumen aktif. Lihat [desain pencarian](../../SYSTEM_DESIGN.md#12-search-design-tanpa-elasticsearch).

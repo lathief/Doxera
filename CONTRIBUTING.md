@@ -1,11 +1,11 @@
 # Kontribusi
 
-Doxera masih tahap rancangan dan belum memiliki kode. Kontribusi saat ini berupa perbaikan dokumentasi dan desain. Kode dimulai dari paket pertama di [paket kerja](docs/ai/implementation-plan.md).
+Doxera masih tahap rancangan dan belum memiliki kode. Kontribusi saat ini berupa perbaikan dokumentasi dan desain. Kode dimulai dari paket pertama di [paket kerja](ROADMAP.md#paket-kerja).
 
 ## Sebelum mengubah
 
 - Baca [desain sistem](SYSTEM_DESIGN.md), [roadmap](ROADMAP.md), [indeks dokumentasi](docs/README.md), dan [panduan agent](AGENTS.md).
-- Pilih satu paket per perubahan dari [paket kerja](docs/ai/implementation-plan.md).
+- Pilih satu paket per perubahan dari [paket kerja di roadmap](ROADMAP.md#paket-kerja).
 - Gunakan data sintetis. Jangan commit secret, dokumen nyata, atau kredensial. `.env` tidak boleh di-commit, gunakan [`.env.example`](.env.example) sebagai template.
 
 ## Aturan perubahan

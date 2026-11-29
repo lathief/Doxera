@@ -54,7 +54,7 @@ Respons target `201` berisi `latest_version_id`, `latest_version_no: 1`, `latest
 
 ## 3. Ajukan dan setujui
 
-Submit menyimpan snapshot judul, deskripsi, kategori, metadata, dan checksum file. Approver meninjau snapshot pada task dan versi file yang ditugaskan.
+Submit membekukan versi: file, judul, deskripsi, kategori, dan metadata tidak dapat diubah lagi. Approver meninjau isi versi itu lewat `review_snapshot` pada task, lalu mengunduh file versi yang ditugaskan.
 
 ```bash
 APPROVAL_ID=$(jq -n --arg id "$APPROVER_ID" --arg version "$VERSION_ID" \

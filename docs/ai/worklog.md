@@ -1,78 +1,35 @@
 # Worklog Doxera
 
-> **Koreksi status (penyelarasan dengan workspace):** entri di bawah, termasuk "M01 / Bootstrap" dan beberapa "Verifikasi" yang menyebut tes Go, Compose, dan PostgreSQL terisolasi, adalah catatan historis yang artefaknya (`cmd/api`, `internal/`, `migrations`, `compose.yaml`, `Dockerfile`, `deployments/`) **tidak ada di workspace ini**. Hasilnya tidak dapat diverifikasi dari sini. Status yang berlaku: tahap rancangan, tanpa kode. Entri terbaru ada di bagian akhir berkas.
+Catatan kerja berisi bukti yang bisa diperiksa: berkas yang berubah, perintah yang benar-benar dijalankan, hasilnya, dan yang belum diverifikasi. Status proyek: tahap rancangan, belum ada kode.
 
-## Bootstrap dokumentasi v1.0
+## Riwayat sebelum baseline
 
-- **Tujuan** — menyiapkan paket dokumentasi dengan pola Antriaga dan AlurJet untuk rancangan Doxera.
-- **Artefak** — README, roadmap, panduan pengguna, referensi, operasional, template environment, koleksi Postman, dan handoff implementasi.
-- **Keputusan contoh** — memakai route operasional di root server dan prefix `/api/v1` untuk endpoint bisnis. DTO yang perlu dikonfirmasi diberi label contoh. Lihat [referensi API](../reference/api.md).
-- **Verifikasi statis** — Python memeriksa 134 tautan relatif dan anchor, JSON koleksi dan environment, 32 route Postman terhadap blueprint, 15 variabel Postman, 17 key konfigurasi, dan hash desain sistem. Git Bash memeriksa sintaks 8 blok Bash. Semua pemeriksaan lulus.
-- **Status runtime** — tes Go, Compose, Swagger, dan smoke test API menunggu implementasi. Impor melalui aplikasi Postman belum diuji.
-- **Paket awal** — [M01 / Bootstrap](implementation-plan.md).
+Iterasi awal menyusun paket dokumentasi, kontrak sesi dan cancel approval, audit M01, health probe, batas I/O, dan review independen. Beberapa entri lama juga menyebut kode bootstrap M01 dan hasil tes Go, Compose, serta PostgreSQL. Artefak kode itu tidak ada di repositori, sehingga klaim tersebut tidak dipakai sebagai bukti. Keputusan yang masih berlaku dari iterasi itu tercatat di [catatan keputusan](decisions.md).
 
-## Penegasan health probe dan batas I/O
+## Baseline v1.0: penyelarasan workspace dan cakupan
 
-- **Tujuan** — menyelaraskan health probe M01, audit awal streaming, dan batas upload/staging.
-- **Artefak** — blueprint, roadmap, panduan API/operasional, `.env.example`, dan matriks tes.
-- **Verifikasi statis** — PowerShell memeriksa 140 tautan lokal pada 31 Markdown, tiga path fixture cURL, struktur dan hash ketiga PDF, request Postman, serta nilai konfigurasi dan kriteria I/O. Semua pemeriksaan lulus.
-- **Status runtime** — tes HTTP, PostgreSQL, MinIO, dan Compose menunggu implementasi.
-- **Paket berikutnya** — [M01 / Bootstrap](implementation-plan.md).
+- **Tujuan** — menyesuaikan dokumen dengan kondisi tanpa kode, menutup celah desain B1–B14, dan menyusun roadmap jalur tipis.
+- **Keputusan** — reset password oleh admin saja. Arsip, `GET /roles`, pemindahan folder, dan `POST /me/password` ke backlog. Permission `documents.download` dan `users.read`. Upload revisi saat current `DRAFT`. Visibilitas approval dibatasi. Logout langsung efektif (ADR-007). Throttle login di memori. Seed dari `SEED_*` dengan dua approver per departemen. Argon2id saja, tanpa `422`, kedalaman folder 5. Kolom `upload_scope` `varchar(64)` karena `document:` ditambah UUID berjumlah 45 karakter.
+- **Pemeriksaan** — parse JSON Postman, 172 tautan dan anchor tanpa rusak, 34 route Postman cocok dengan `docs/reference/api.md`, dan pencarian nilai usang.
 
-## Kontrak sesi dan cancel approval
+## Review lanjutan: model metadata per versi, fondasi M01, hardening
 
-- **Tujuan** — menjaga logout saat refresh concurrent dan menyediakan jalan keluar dari approval pending.
-- **Artefak** — desain sistem, kontrak API, Postman, roadmap, panduan pengguna, dan matriks verifikasi.
-- **Verifikasi statis** — PowerShell memeriksa 141 tautan lokal serta request Postman untuk logout dan cancel. Logout tidak memiliki body dan memakai bearer. Cancel memuat alasan. Skenario race tersedia dalam matriks tes.
-- **Status runtime** — tes konkurensi PostgreSQL dan API belum dijalankan. Kartu fondasi tetap menjadi pekerjaan berikutnya.
-
-## Audit M01 dan status akses
-
-- **Tujuan** — menetapkan audit domain sejak M01 dan menyamakan respons akses di seluruh route per-resource.
-- **Artefak** — blueprint, roadmap, panduan API, Postman, dan kriteria penerimaan.
-- **Verifikasi statis** — PowerShell memeriksa 141 tautan lokal, skenario rollback audit, aturan status akses, dan request download di koleksi Postman. Pemeriksaan lulus.
-- **Status runtime** — tes transaksi dan API belum dijalankan karena implementasi belum tersedia.
-
-## M01 / Bootstrap
-
-- **Tujuan** — menjalankan fondasi API dan health probe dari volume kosong sebelum seed.
-- **Artefak** — `cmd/api`, `internal/config`, `internal/controller/http`, `migrations`, `compose.yaml`, `Dockerfile`, `deployments/minio.Dockerfile`, `deployments/init-bucket.sh`, dan panduan instalasi.
-- **Keputusan** — API memakai kredensial MinIO khusus dengan izin pada satu bucket privat. Server dan `mc` dibangun dari tag source upstream karena pull anonim registry mengembalikan `401`. Migrasi bootstrap hanya membuat tabel `departments`.
-- **Tes Go** — `go test -work -p 1 ./...`, `go vet ./...`, dan `go build -work -o <artefak-temporer> ./cmd/api` lulus pada Go 1.25.14. Konfigurasi URL database invalid menghentikan startup. Opsi `-work` menghindari penghapusan otomatis file build sementara yang terkunci di Windows.
-- **Tes Compose** — `docker compose config --quiet`, `bash -n deployments/init-bucket.sh`, dan `docker compose up --build -d` lulus. Pada volume tes kosong, tabel awal ada, akses anonim dan akses akun API ke bucket lain ditolak, serta kedua probe `200` sebelum seed. `docker compose run --rm --no-deps migrate` dan `docker compose run --rm --no-deps init-bucket` dapat diulang.
-- **Tes kegagalan** — konflik tabel migrasi dan kredensial root MinIO salah membuat job terkait gagal dan menahan API. Saat PostgreSQL atau MinIO dihentikan secara terpisah, atau izin akses bucket dicabut, readiness `503`, liveness `200`, dan readiness pulih ke `200` setelah dependensi atau izin dipulihkan.
-- **Paket berikutnya** — skema lengkap dan seed. Uji migrasi down dan pengulangan seed mengikuti paket tersebut.
-
-## Tindak lanjut review desain
-
-- **Bootstrap** — Compose menjalankan `init-db-role` sebelum migrasi. API memakai login `doxera_api`, konfigurasi migrator memakai `MIGRATION_DATABASE_URL` atau kredensial bootstrap, dan migrasi 000002 memberi akses baca `departments` ke API.
-- **Kontrak bisnis** — snapshot approval menjadi sumber metadata versi published. List dan detail memakai proyeksi current/published, dengan izin riwayat diperiksa per versi. Nonaktif/reset menaikkan versi autentikasi dan mencabut semua refresh session.
-- **Verifikasi** — `go test -work -p 1 ./...`, `go vet ./...`, sintaks shell dan pemeriksaan konfigurasi Compose lulus. Pemeriksaan dokumen mencakup 141 tautan, contoh Bash/JSON, 34 route Postman, dan template lingkungan.
-- **PostgreSQL terisolasi** — bootstrap dan migrasi berulang lulus. Upgrade 000001 ke 000002 menjaga data departemen. Provisioning menolak hak DDL yang berasal dari grant ke `PUBLIC`. Login API dapat membaca departemen dan insert/select audit fixture. PostgreSQL menolak update/delete/truncate fixture audit dan DDL dari login tersebut.
-- **SQL blueprint** — DDL serta query proyeksi diuji dengan data sintetis. Viewer melihat metadata published dan filter draft tidak mengembalikan hasil. Owner melihat metadata kerja draft.
-- **Status runtime** — skema bisnis, endpoint approval/search, dan invalidasi sesi masih menunggu implementasi. Pengukuran performa dilakukan saat query dan data representatif tersedia.
-
-## Review tiga proyek — approval independen
-
-- **Kontrak** — submit, approve, dan reject mengecualikan pengaju, owner, serta pembuat versi. Submit mencocokkan `version_id` dan `draft_revision` sebelum menyimpan snapshot. Blueprint, referensi REST, Postman, contoh submit, dan matriks tes sudah diselaraskan.
-- **Bukti** — pemeriksaan Python dan `bash -n` lulus untuk 141 tautan, contoh Bash/JSON, dan 34 route Postman. `go test -work -p 1 -count=1 ./...` lulus untuk bootstrap.
-- **PostgreSQL terisolasi** — DDL dan query dari blueprint lulus dengan fixture sintetis. Viewer mendapat versi published tanpa revision draft, owner mendapat revision draft, dan constraint menolak approver yang sama dengan pengaju.
-- **Tahap berikutnya** — skema dan seed M01, lalu tes endpoint bisnis saat paket approval M02 tersedia.
-
-## Review lanjutan — audit unduhan dan PATCH metadata
-
-- **Kontrak** — unduhan published dan versi eksplisit menunggu commit audit. Audit gagal atau commit belum terkonfirmasi menghasilkan `503 AUDIT_UNAVAILABLE`. PATCH metadata memakai precondition `version_id` dan `draft_revision`.
-- **Bukti** — pemeriksaan Python dan `bash -n` mencakup 141 tautan lokal serta payload PATCH dan submit pada Postman. `go test -work -p 1 -count=1 ./...` lulus untuk bootstrap.
-- **Berikutnya** — skema dan seed M01, lalu uji kegagalan audit unduhan dan dua PATCH dari revision yang sama pada paket folder/upload.
-
-Untuk setiap paket berikutnya, catat tujuan, file yang berubah, perintah aktual beserta hasil, keputusan, dan verifikasi yang masih diperlukan.
-
-## Baseline v1.0: penyelarasan workspace dan penyederhanaan cakupan
-
-- **Tujuan** — menyesuaikan dokumen dengan kondisi workspace (tanpa kode), menutup celah desain B1–B14 hasil review, dan menyusun roadmap jalur tipis.
-- **Berkas yang berubah** — `SYSTEM_DESIGN.md`, `ROADMAP.md`, `README.md`, `AGENTS.md`, `CHANGELOG.md`, `SECURITY.md`, `docs/README.md`, `docs/faq.md`, `docs/post-mvp.md`, `docs/getting-started/{installation,quickstart}.md`, `docs/guides/{authentication,document-versioning,approval-workflow,folders-and-metadata,searching-documents}.md`, `docs/reference/{api,errors,database,configuration}.md`, `docs/operations/{deployment,monitoring,troubleshooting}.md`, `docs/ai/{implementation-plan,verification,decisions,worklog}.md`, `docs/examples/legal-contract.md`, `docs/postman/{README.md,Doxera.postman_collection.json,Doxera.local.postman_environment.json}`. Berkas baru: `CONTRIBUTING.md`, `.env.example`.
-- **Keputusan** — password reset admin saja (`POST /users/:id/password-reset`). Arsip, `GET /roles`, pemindahan folder, dan `POST /me/password` ke backlog. Permission `documents.download` dan `users.read`. Upload revisi saat current `DRAFT` tanpa status baru. Visibilitas approval dibatasi (`404` untuk pihak tak berhak). Logout langsung efektif lewat pengecekan `sid` (ADR-007). Throttle login di memori. Seed dari `SEED_*` dengan dua approver per departemen demo. Timeout global read 60s dan write 300s. Argon2id saja, tanpa `422`, kedalaman folder 5. Risiko MinIO tidak dipelihara dicatat di ADR-003.
-- **Penyimpangan dari rencana** — (1) kolom `upload_scope` dibuat `varchar(64)`, bukan `varchar(44)`, karena `document:` ditambah UUID 36 karakter menjadi 45 karakter. (2) Direktori approver (`GET /users?eligible_approvers=true`) tetap di M01, bukan M02, karena submit memerlukannya dan quickstart bergantung padanya. (3) Kanal di `SECURITY.md` memakai GitHub private vulnerability reporting dan kontak profil pemilik repo. Tidak ada alamat email yang dibuat. Pemilik repo perlu mengaktifkannya.
-- **Perintah pemeriksaan yang dijalankan** — satu skrip Python: (a) memuat kedua JSON Postman dan lolos parse, (b) memeriksa tautan relatif dan anchor di semua Markdown (172 tautan, 0 rusak, anchor memakai perkiraan slug GitHub), (c) mencocokkan 34 route Postman dengan tabel route `docs/reference/api.md` (semua cocok), (d) mencari nilai usang (`bcrypt`, `15s`, `120s`, `archived_at`, `version:<uuid>`, `422`, `varchar(44)`). Sisa hasil pencarian (d) hanya penyebutan sengaja di CHANGELOG, backlog, keputusan, dan errors.md.
-- **Belum diverifikasi** — tidak ada kode, tes, atau Compose yang dijalankan. DDL di §7.3 belum dijalankan ke PostgreSQL setelah perubahan (FK ditunda, indeks baru, `varchar(64)`). PDF contoh tidak dibuka. Isi entri worklog lama (bootstrap M01) tidak dapat diverifikasi dari workspace ini. Kebenaran klaim bahwa MinIO tidak lagi dipelihara bersumber dari README upstream pada saat pembacaan.
-- **Berikutnya** — [M01 / Bootstrap](implementation-plan.md). Sebelum menulis kode, jalankan DDL §7.3 pada PostgreSQL disposable untuk memastikan FK pointer yang ditunda dan indeks baru valid.
+- **Tujuan** — menerapkan hasil review sebagai senior backend, principal, dan DevOps.
+- **Model data (ADR-008)** — judul, deskripsi, kategori, metadata `jsonb`, dan `draft_revision` pindah ke `document_versions`. Tabel `document_metadata`, kolom `review_snapshot`, serta `documents.title/category/description/draft_revision` dihapus. Query proyeksi §12 tidak lagi bercabang per status, dan filter metadata memakai containment `@>` dengan indeks GIN.
+- **Milestone** — request ID, graceful shutdown, CI, dan `api/openapi.yaml` pindah ke M01. `/metrics` ke M03. Paket kerja digabung ke `ROADMAP.md`.
+- **Hardening** — login `401` identik dengan hash tiruan, semaphore hashing (`503 SERVICE_BUSY`), JWT HS256 dengan secret minimal 32 byte, map throttle berbatas, `TRUSTED_PROXIES`, `HTTP_READ_HEADER_TIMEOUT`, batas dekompresi DOCX, container non-root dengan rootfs read-only, readiness di-cache 5 detik, dan claim `jti` dihapus.
+- **Penyederhanaan** — contoh kode Go §14 diganti tabel kontrak port. §21 menjadi panduan pengembangan umum. `docs/ai/implementation-plan.md` digabung ke roadmap, dan `docs/operations/security.md` digabung ke bagian keamanan operasional di deployment. Kedua berkas dihapus.
+- **Berkas yang berubah** — `SYSTEM_DESIGN.md`, `ROADMAP.md`, `README.md`, `AGENTS.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `.env.example`, `docs/README.md`, `docs/post-mvp.md`, `docs/getting-started/quickstart.md`, `docs/guides/{approval-workflow,document-versioning,folders-and-metadata,searching-documents}.md`, `docs/reference/{api,configuration,database,errors}.md`, `docs/operations/deployment.md`, `docs/ai/{decisions,verification,worklog}.md`, dan `docs/postman/Doxera.postman_collection.json`. Dihapus: `docs/ai/implementation-plan.md` dan `docs/operations/security.md`.
+- **Uji PostgreSQL** — DDL §7.3 dan query §12 disalin apa adanya dari `SYSTEM_DESIGN.md`, lalu dijalankan di container `postgres:18` sementara (dihapus setelahnya). DDL terpasang tanpa error dan membuat 13 tabel. Hasil kasus:
+  - Dokumen, versi pertama, dan pointer commit dalam satu transaksi berkat FK yang ditunda.
+  - Pointer ke versi milik dokumen lain ditolak saat `COMMIT`, tanpa baris tersisa.
+  - `metadata` berupa array ditolak oleh CHECK, dan scope `document:<uuid>` (45 karakter) muat.
+  - Viewer melihat v1 `APPROVED` "Contract A" tanpa `draft_revision`, sedangkan owner melihat v2 `DRAFT` "Contract B (draft)" dengan `draft_revision` 1.
+  - Departemen lain mendapat 0 baris.
+  - Metadata `region=Jakarta` cocok untuk viewer. `region=Bandung`, yang hanya ada di draft, tidak cocok untuk viewer tetapi cocok untuk owner. Pencarian judul draft juga hanya cocok untuk owner.
+  - Approver yang ditugaskan melihat v2 `PENDING_APPROVAL`. Setelah request `CANCELLED`, ia kembali melihat v1.
+  - Request `PENDING` kedua ditolak indeks unik.
+  - `EXPLAIN` menunjukkan `Bitmap Index Scan on idx_versions_metadata` untuk containment. Untuk tabel kecil ini, seqscan dimatikan agar indeks terpakai.
+- **Pemeriksaan dokumen** — lihat entri pemeriksaan di bawah.
+- **Belum diverifikasi** — belum ada kode Go, CI, atau Compose. Pembekuan versi sejak `PENDING_APPROVAL` dijaga usecase dan belum diuji. Performa query belum diukur pada data representatif. Backend S3 untuk Compose belum dipilih, dan status pemeliharaannya diperiksa saat paket M01 / Bootstrap. PDF contoh tidak dibuka.
+- **Berikutnya** — [M01 / Bootstrap](../../ROADMAP.md#paket-kerja): pilih backend S3, tulis `api/openapi.yaml` untuk endpoint M01, siapkan CI, lalu migrasi 000001 dari DDL §7.3.
