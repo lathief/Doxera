@@ -1,35 +1,39 @@
 # Autentikasi dan izin
 
-Login dengan email dan password melalui `POST /api/v1/auth/login`. Gunakan access JWT pada header `Authorization: Bearer <access_token>`. Access token berumur pendek. Contoh konfigurasi memakai `15m` untuk access token dan `168h` untuk refresh token.
+## Login dan sesi
 
-`POST /api/v1/auth/refresh` menerima refresh session yang masih valid. Saat sukses, simpan token baru dan buang token lama. Server memperbarui hash pada row sesi yang sama. Masa berlaku refresh dihitung sejak login. `POST /api/v1/auth/logout` memakai access JWT bearer tanpa body dan mencabut sesi dari claim `sid`. Jika refresh selesai lebih dulu, hasil rotasinya ikut dicabut. Logout berulang dengan access token yang masih valid mengembalikan `204`. Setelah logout commit, access token dari sesi itu ditolak `401` pada request berikutnya karena server memeriksa sesi `sid` pada setiap request. Unduhan yang sudah mulai streaming tidak diputus. User nonaktif tidak dapat login, refresh, atau memakai access token pada request berikutnya. Pada setiap request yang dilindungi, server membaca status aktif, departemen, dan izin saat ini dari PostgreSQL setelah memvalidasi JWT. Perubahan akun yang telah commit berlaku pada request berikutnya. Jika PostgreSQL tidak dapat memberi state actor, request gagal dengan `503`.
+1. `POST /api/v1/auth/login` dengan `{"email", "password"}` mengembalikan access token (default 15 menit) dan refresh token (umur sesi 7 hari sejak login).
+2. Kirim access token di `Authorization: Bearer <token>`.
+3. Saat access token kedaluwarsa, kirim `{"refresh_token"}` ke `POST /api/v1/auth/refresh`. Simpan pasangan token baru dan buang yang lama.
+4. `POST /api/v1/auth/logout` tanpa body mencabut sesi saat ini. Respons `204`, juga bila diulang. Setelah itu access token dan refresh token sesi itu ditolak. Sesi di perangkat lain tetap berlaku.
 
-Saat akun dinonaktifkan atau password direset, server menaikkan versi autentikasi user dan mencabut seluruh refresh session. Access JWT dengan claim `av` lama juga ditolak. Setelah reaktivasi, login kembali untuk mendapatkan kredensial baru.
+Perilaku yang perlu diketahui client:
 
-Admin mereset password lewat `POST /api/v1/users/:id/password-reset` dengan body `{"new_password": "..."}` dan menerima `204`. Password harus 12–128 karakter dan tidak boleh sama dengan email. User tidak dapat mengganti password sendiri pada v1.0 (ada di [backlog](../post-mvp.md)).
+- Email salah, password salah, dan akun nonaktif sama-sama menghasilkan `401 INVALID_CREDENTIALS`.
+- Terlalu banyak percobaan gagal menghasilkan `429 LOGIN_RATE_LIMITED` selama hingga 15 menit.
+- Mengirim refresh token lama lebih dari 30 detik setelah dirotasi dianggap pencurian, dan sesi dicabut. Jangan mengulang refresh dengan token yang sudah diganti.
+- Perubahan role, departemen, atau status akun berlaku pada request berikutnya, tanpa menunggu token kedaluwarsa.
+- Saat akun dinonaktifkan atau password direset admin, semua sesi dicabut. Setelah diaktifkan kembali, user harus login ulang.
 
-Login dibatasi: setelah `LOGIN_MAX_ATTEMPTS` (default 5) percobaan gagal dalam `LOGIN_WINDOW` (default 15 menit) untuk kombinasi IP dan email yang sama, login berikutnya mendapat `429 LOGIN_RATE_LIMITED`. Hitungan disimpan di memori per instance, jadi hilang saat restart dan tidak dibagi antar instance.
+## Password
 
-Contoh bentuk JSON login dan refresh. Nama field serta envelope token masih perlu dikonfirmasi saat implementasi.
+- 12–128 karakter, tidak boleh sama dengan email.
+- Admin menetapkan password baru lewat `POST /api/v1/users/:id/password-reset` dengan `{"new_password"}`. User belum bisa mengganti password sendiri pada v1.0.
 
-```json
-{"email":"staff.legal@doxera.local","password":"<password-fixture>"}
-```
+## Role dan permission
 
-```json
-{"refresh_token":"<refresh-token>"}
-```
-
-## Role dan scope
-
-| Role | Cakupan rancangan |
+| Role | Untuk |
 | --- | --- |
-| `SYSTEM_ADMIN` | User, role, audit, dan akses lintas departemen sesuai policy |
-| `DEPT_MANAGER` | Dokumen departemen. Review memerlukan permission dan penugasan sesuai policy |
-| `CONTRIBUTOR` | Upload, edit dokumen milik sendiri atau sesuai izin, dan ajukan untuk review |
-| `APPROVER` | Review request yang ditugaskan pada departemen yang sama |
-| `VIEWER` | Baca dan unduh versi published dalam departemennya |
+| `SYSTEM_ADMIN` | Departemen, user, role, audit lintas departemen |
+| `DEPT_MANAGER` | Semua dokumen dan folder di departemennya, membatalkan pengajuan, meninjau bila ditugaskan |
+| `CONTRIBUTOR` | Mengunggah, mengedit dokumen milik sendiri, mengajukan |
+| `APPROVER` | Meninjau pengajuan yang ditugaskan |
+| `VIEWER` | Membaca dan mengunduh versi resmi |
 
-Izin penting: `documents.read` untuk melihat, `documents.download` untuk mengunduh, `users.read` untuk daftar user, dan `users.manage` untuk mengelola user. Tabel role → permission lengkap ada di [desain sistem §8.2](../../SYSTEM_DESIGN.md#82-roles). Akun demo menyediakan dua approver per departemen.
+Otorisasi selalu memakai permission, bukan nama role. Tabel lengkap ada di [SYSTEM_DESIGN §8.2](../../SYSTEM_DESIGN.md#82-roles).
 
-Izin operasi dan akses pada resource diperiksa bersama. Untuk membaca draft, gunakan akun owner, assigned approver, atau akun yang memenuhi policy unpublished. Actor yang memutuskan approval harus ditugaskan, aktif, dan berbeda dari pengaju. Akses list/search mengikuti scope yang sama dengan detail/download. Lihat [error HTTP](../reference/errors.md) untuk perilaku `401`, `403`, dan `404`.
+- Dokumen hanya terlihat di departemen pemiliknya, kecuali bagi admin.
+- Draft hanya terlihat oleh owner, approver yang sedang ditugaskan, manager departemen, dan admin.
+- Owner, manager departemen, dan admin boleh mengedit dokumen. Bila owner dinonaktifkan, manager melanjutkan.
+
+Lihat [error HTTP](../reference/errors.md) untuk arti `401`, `403`, dan `404`.
