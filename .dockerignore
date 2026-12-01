@@ -1,0 +1,10 @@
+.git
+.env
+.env.*
+.kiro
+docs
+db/design-checks.sql
+/bin
+/dist
+/tmp
+/backups

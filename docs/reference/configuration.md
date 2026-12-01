@@ -1,40 +1,71 @@
-# Konfigurasi lingkungan
+# Konfigurasi
 
-Nilai berikut berasal dari contoh konfigurasi pada [desain sistem](../../SYSTEM_DESIGN.md#172-environment-variables). [`.env.example`](../../.env.example) adalah template pengembangan lokal. Loader belum ada, jadi konfirmasi nilai wajib, validasi, dan default saat loader diimplementasikan.
+Loader membaca environment saat startup dan menolak start bila ada nilai invalid. [`.env.example`](../../.env.example) memuat variabel yang biasa diubah. Variabel lain di tabel memakai default.
 
-| Variabel | Nilai contoh | Fungsi |
-| --- | --- | --- |
-| `APP_ENV` | `development` | Lingkungan aplikasi |
-| `HTTP_HOST` | `0.0.0.0` | Alamat bind API |
-| `HTTP_PORT` | `8080` | Port API |
-| `HTTP_READ_HEADER_TIMEOUT` | `5s` | Batas waktu membaca header request. Pendek agar koneksi lambat (slowloris) tidak menahan slot |
-| `HTTP_READ_TIMEOUT` | `60s` | Batas waktu baca HTTP, global untuk semua route |
-| `HTTP_WRITE_TIMEOUT` | `300s` | Batas waktu tulis HTTP, global. Membatasi lama satu unduhan streaming |
-| `HTTP_SHUTDOWN_TIMEOUT` | `30s` | Waktu tunggu request in-flight saat graceful shutdown |
-| `TRUSTED_PROXIES` | Kosong | CIDR proxy tepercaya, dipisah koma. Hanya dari alamat ini `X-Forwarded-For` dipakai untuk IP klien (throttle dan audit) |
-| `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | `doxera`, `doxera`, placeholder | Database bersama dan akun bootstrap/migrator. API hanya menerima nama database |
-| `POSTGRES_APP_PASSWORD` | Password runtime terpisah | Password login `doxera_api` yang diprovision oleh `init-db-role` |
-| `DATABASE_URL` | Override untuk API di luar Compose | URL dengan login runtime non-owner |
-| `MIGRATION_DATABASE_URL` | Override untuk migrator di luar Compose | URL dengan login pemilik skema untuk migrasi |
-| `DB_MAX_CONNS` | `20` | Batas koneksi pgxpool |
-| `JWT_ACCESS_SECRET` | Ganti placeholder dengan secret acak | Penandatangan access token HS256. Minimal 32 byte, startup gagal bila lebih pendek |
-| `JWT_ACCESS_TTL` | `15m` | Umur access token |
-| `JWT_REFRESH_TTL` | `168h` | Umur absolut refresh session sejak login |
-| `LOGIN_MAX_ATTEMPTS` | `5` | Jumlah login gagal per kombinasi IP dan email dalam `LOGIN_WINDOW` sebelum `429`. Dihitung di memori per instance |
-| `LOGIN_WINDOW` | `15m` | Jendela waktu throttle login |
-| `LOGIN_THROTTLE_MAX_KEYS` | `10000` | Jumlah kunci maksimal di map throttle. Saat penuh, entri paling lama dibuang |
-| `AUTH_HASH_CONCURRENCY` | `2` | Jumlah verifikasi/hash Argon2id serentak per instance. Melebihi antrean memberi `503 SERVICE_BUSY` |
-| `SEED_ADMIN_PASSWORD` | Kosong | Password admin untuk `make seed`. Minimal 12 karakter. Seed menolak berjalan jika kosong |
-| `SEED_DEMO_PASSWORD` | Kosong | Password akun demo untuk `make seed`. Akun demo hanya dibuat saat `APP_ENV=development` |
-| `MINIO_ENDPOINT` | `minio:9000` | Endpoint API MinIO |
-| `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD` | `doxera-root-local`, placeholder | Hanya untuk MinIO dan service `init-bucket` |
-| `MINIO_ACCESS_KEY` | `doxera-local` | Identitas service account MinIO |
-| `MINIO_SECRET_KEY` | Ganti placeholder | Secret service account MinIO |
-| `MINIO_BUCKET` | `doxera-documents` | Bucket privat untuk file |
-| `MINIO_USE_SSL` | `false` | TLS pada koneksi MinIO |
-| `MAX_UPLOAD_BYTES` | `26214400` | Batas byte satu part file, 25 MiB |
-| `MAX_UPLOAD_REQUEST_BYTES` | `27262976` | Batas seluruh body multipart, 26 MiB. Harus lebih besar dari batas file |
-| `MAX_CONCURRENT_UPLOADS` | `4` | Slot upload aktif per instance, mencakup parsing, staging, dan cleanup |
-| `LOG_LEVEL` | `info` | Level log aplikasi |
+**Aturan di luar `APP_ENV=development`:** nilai berawalan `replace-with-` ditolak, `DATABASE_URL` wajib `sslmode=require` atau lebih ketat, `S3_USE_SSL` wajib `true`, dan `SWAGGER_ENABLED=true` ditolak.
 
-Nama host `postgres` dan `minio` mengasumsikan API berjalan di jaringan Compose. Untuk proses API yang berjalan langsung di host, gunakan alamat dependensi yang dapat dijangkau dari host. Untuk batas body pada proxy, gunakan batas request multipart. API tetap menerapkan batas file dan jumlah staging aktif. Selaraskan timeout dengan ukuran file yang didukung. Untuk lingkungan terakses jaringan, ikuti [panduan deployment](../operations/deployment.md) dan [threat model](../../SYSTEM_DESIGN.md#16-security-threats-dan-mitigations).
+## API
+
+| Variabel | Wajib | Default | Validasi dan fungsi |
+| --- | --- | --- | --- |
+| `APP_ENV` | Ya | — | `development`, `staging`, atau `production` |
+| `HTTP_HOST`, `HTTP_PORT` | | `0.0.0.0`, `8080` | Alamat listener publik |
+| `HTTP_READ_HEADER_TIMEOUT` | | `5s` | Batas membaca header, menahan slowloris |
+| `HTTP_READ_TIMEOUT`, `HTTP_WRITE_TIMEOUT` | | `30s`, `60s` | Untuk route biasa |
+| `HTTP_UPLOAD_TIMEOUT` | | `10m` | Deadline baca route upload, diperpanjang lewat `http.ResponseController` |
+| `HTTP_DOWNLOAD_TIMEOUT` | | `30m` | Deadline tulis route unduhan |
+| `HTTP_SHUTDOWN_TIMEOUT` | | `30s` | Waktu tunggu request berjalan saat shutdown |
+| `SHUTDOWN_DRAIN_DELAY` | | `5s` | Jeda antara readiness `503` dan berhenti menerima koneksi |
+| `TRUSTED_PROXIES` | | kosong | CIDR dipisah koma. Kosong berarti `X-Forwarded-For` tidak dipercaya |
+| `CORS_ALLOWED_ORIGINS` | | kosong | Origin dipisah koma. Kosong berarti tidak ada origin yang diizinkan |
+| `SWAGGER_ENABLED` | | `false` | Menyajikan `/swagger/*` |
+| `METRICS_ADDR` | | `127.0.0.1:9090` | Listener terpisah untuk `/metrics` (M03) |
+| `LOG_LEVEL` | | `info` | `debug`, `info`, `warn`, `error` |
+
+## Database
+
+| Variabel | Wajib | Default | Validasi dan fungsi |
+| --- | --- | --- | --- |
+| `DATABASE_URL` | Ya (API) | — | URL role `doxera_api`. Compose menyusunnya dari `POSTGRES_APP_PASSWORD` |
+| `MIGRATION_DATABASE_URL` | Ya (migrate di luar Compose) | — | URL role pemilik skema |
+| `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Compose | — | Database dan akun bootstrap/migrator. Tidak diteruskan ke API |
+| `POSTGRES_APP_PASSWORD` | Compose | — | Password `doxera_api`, harus aman untuk URL |
+| `DB_MAX_CONNS` | | `20` | Harus di bawah `max_connections` server |
+| `DB_QUERY_TIMEOUT` | | `5s` | Timeout setiap query |
+| `AUDIT_TIMEOUT` | | `2s` | Timeout transaksi audit unduhan |
+
+## Autentikasi
+
+| Variabel | Wajib | Default | Validasi dan fungsi |
+| --- | --- | --- | --- |
+| `JWT_ACCESS_SECRET` | Ya | — | Minimal 32 byte. Rotasi membatalkan semua access token |
+| `JWT_ACCESS_TTL` | | `15m` | Harus lebih kecil dari `JWT_REFRESH_TTL` |
+| `JWT_REFRESH_TTL` | | `168h` | Umur absolut sesi sejak login |
+| `LOGIN_MAX_ATTEMPTS` | | `5` | Per IP + email dalam 15 menit |
+| `LOGIN_IP_MAX_ATTEMPTS` | | `50` | Per IP dalam 15 menit, diperiksa sebelum hashing |
+| `LOGIN_EMAIL_MAX_ATTEMPTS` | | `20` | Per email dari IP mana pun dalam 15 menit |
+| `AUTH_HASH_CONCURRENCY` | | `2` | Verifikasi Argon2id serentak. Setiap slot memakai ±64 MiB |
+| `SEED_ADMIN_PASSWORD`, `SEED_DEMO_PASSWORD` | Ya (seed) | — | 12–128 karakter. Hanya dibaca `cmd/seed` |
+
+Konstanta (bukan env): jendela limiter 15 menit, maksimal 10.000 kunci per limiter, toleransi pemakaian ulang refresh 30 detik, Argon2id 64 MiB / 3 iterasi / 1 thread.
+
+## Object storage
+
+| Variabel | Wajib | Default | Validasi dan fungsi |
+| --- | --- | --- | --- |
+| `S3_ENDPOINT` | Ya | — | Contoh lokal `http://garage:3900` |
+| `S3_REGION` | | `garage` | Region yang diharapkan backend |
+| `S3_BUCKET` | Ya | — | Bucket privat |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Ya | — | Key yang hanya boleh membaca dan menulis bucket ini. Untuk Garage: ID `GK` + 24 hex, secret 64 hex |
+| `S3_USE_SSL` | | `false` | Wajib `true` di luar development |
+| `STORAGE_OP_TIMEOUT` | | `30s` | Timeout operasi storage di luar streaming |
+| `GARAGE_RPC_SECRET`, `GARAGE_ADMIN_TOKEN` | Compose | — | Hanya untuk container Garage dan `init-storage` |
+
+## Upload
+
+| Variabel | Wajib | Default | Validasi dan fungsi |
+| --- | --- | --- | --- |
+| `MAX_UPLOAD_BYTES` | | `26214400` (25 MiB) | Batas satu file |
+| `MAX_UPLOAD_REQUEST_BYTES` | | `27262976` (26 MiB) | Batas body multipart. Harus lebih besar dari batas file. Selaraskan dengan batas body reverse proxy |
+| `MAX_CONCURRENT_UPLOADS` | | `4` | Slot staging per instance |
+| `UPLOAD_STAGING_DIR` | | `/tmp/doxera-staging` | Direktori `tmpfs`. Ukuran minimal `MAX_CONCURRENT_UPLOADS × MAX_UPLOAD_BYTES` + 25% |

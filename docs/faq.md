@@ -1,33 +1,29 @@
 # Pertanyaan umum
 
-## Apakah Doxera bisa dijalankan sekarang?
+## Apakah Doxera sudah bisa dijalankan?
 
-Belum. Workspace ini berisi rancangan v1.0 dan dokumentasi, tanpa kode. [Instalasi](getting-started/installation.md) dan [panduan cepat](getting-started/quickstart.md) adalah skenario untuk diverifikasi setelah runtime tersedia.
+Belum. Yang sudah bisa dijalankan adalah pemeriksaan skema `bash db/check.sh`. Kode aplikasi dimulai di M01a, lihat [roadmap](../ROADMAP.md).
 
-## Apa yang diunduh saat dokumen direvisi?
+## Apa yang diunduh saat dokumen sedang direvisi?
 
-Endpoint download default memakai versi approved terakhir. Jika v2 masih draft, pending, atau ditolak, v1 yang sudah approved tetap tersedia sesuai izin. Lihat [versi dokumen](guides/document-versioning.md).
-
-## Siapa yang bisa meninjau draft?
-
-Owner, approver yang ditugaskan, dan actor lain yang memenuhi policy akses unpublished. Role dan scope departemen berlaku bersama. Pihak lain tidak melihat approval itu sama sekali dan menerima `404`.
+Versi approved terakhir. Draft, pengajuan pending, dan revisi yang ditolak tidak mengubahnya. Lihat [versi dokumen](guides/document-versioning.md).
 
 ## Bagaimana memperbaiki file draft yang salah?
 
-Unggah revisi baru. Upload diizinkan saat current masih `DRAFT`. Draft lama tetap `DRAFT` di riwayat dan tidak bisa diajukan. Lihat [versi dokumen](guides/document-versioning.md).
+Unggah revisi baru. Draft lama menjadi `SUPERSEDED`. Bila hanya metadata versi yang sudah diputuskan yang salah, buat revisi dengan `copy_from_version_no` tanpa mengunggah ulang (M02).
 
-## Mengapa saya tidak bisa menyetujui dokumen saya sendiri?
+## Siapa yang bisa melihat draft?
 
-Pengaju, owner dokumen, dan pembuat versi tidak boleh menjadi approver, termasuk admin. Setiap departemen perlu minimal dua approver. Akun demo sudah menyediakannya.
+Owner, approver yang sedang ditugaskan, manager departemen, dan admin. Viewer hanya melihat versi published.
 
-## Bagaimana mengganti password?
+## Mengapa saya tidak bisa menyetujui dokumen sendiri?
 
-Admin mereset password lewat `POST /users/:id/password-reset`. Ganti password oleh user sendiri belum tersedia di v1.0 dan ada di [backlog](post-mvp.md). Lihat [autentikasi dan izin](guides/authentication.md).
+Pengaju, owner, dan pembuat versi tidak boleh menjadi approver, termasuk admin. Karena itu setiap departemen butuh minimal dua reviewer.
 
-## Bisakah saya mencari isi PDF?
+## Bisakah mencari isi PDF?
 
-Pencarian v1.0 memakai judul, kode, kategori, dan metadata. Ekstraksi isi file berada pada [backlog setelah v1.0](post-mvp.md).
+Belum. Pencarian v1.0 memakai judul, kode, kategori, dan metadata. OCR ada di [backlog](post-mvp.md).
 
-## Apa dampak soft delete terhadap file?
+## Apa yang terjadi pada file saat dokumen dihapus?
 
-Resource berhenti muncul dalam akses normal. Kebijakan purge dan retention memerlukan proses terpisah. Simpan backup PostgreSQL serta MinIO untuk memulihkan relasi dan file. Lihat [deployment](operations/deployment.md).
+Dokumen di-soft-delete dan tidak muncul lagi, tetapi file dan riwayatnya tetap ada. Kebijakan purge ada di M07.

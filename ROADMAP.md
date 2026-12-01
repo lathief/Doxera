@@ -1,31 +1,60 @@
 # Roadmap Doxera
 
-> Proyek ini masih tahap rancangan. Workspace hanya berisi dokumentasi dan belum ada kode. Tahapan di bawah adalah target implementasi v1.0 berdasarkan [desain sistem](SYSTEM_DESIGN.md#19-roadmap--definition-of-done). Roadmap memakai pendekatan jalur tipis: M01 membuktikan alur inti dari login sampai unduhan berizin, lalu M02 sampai M04 memperluas. Pembagian endpoint ada di [§13.5.1](SYSTEM_DESIGN.md#1351-pembagian-endpoint-per-milestone).
+Satu-satunya sumber milestone, endpoint per milestone, dan Definition of Done. Setiap milestone menghasilkan sesuatu yang bisa didemokan. ID kasus merujuk ke [rencana uji](docs/testing/test-plan.md).
+
+## Sebelum M01a
+
+- [x] Skema dan proyeksi dirancang dan diuji (`make db-check`).
+- [x] Backend storage lokal dipilih: Garage ([ADR-003](docs/adr/0003-object-storage.md)).
+- [ ] Verifikasi perintah CLI Garage untuk `init-storage` pada tag yang dipin.
 
 ## Milestone
 
-| Milestone | Deliverables | Kriteria penerimaan |
-| --- | --- | --- |
-| M01 · Jalur tipis | Go/Gin, config dan DI, request ID, graceful shutdown, CI sejak commit pertama, `api/openapi.yaml` untuk endpoint M01, akun runtime terpisah, migrasi PostgreSQL, seed role/permission dan akun demo (dua approver per departemen), login/refresh/logout dengan pengecekan `sid`, throttle login, `PATCH /users/:id` dan reset password admin, direktori approver, upload v1 tanpa folder dengan receipt idempotensi, list dasar dan detail dokumen, submit yang membekukan versi, task, approve, reject, unduhan published dan versi tertentu, audit transaksional, liveness/readiness dasar, Compose | CI hijau. Compose dari volume kosong, kegagalan init-db-role/migrate/init-bucket, dan health probe sebelum seed teruji. Role API hanya menambah atau membaca audit. Logout, nonaktif, dan reset password langsung menolak token lama, termasuk setelah reaktivasi. Throttle login memberi `429`. Seed menolak berjalan tanpa `SEED_*`. Upload membedakan rollback dari commit tidak pasti, retry kembali ke hasil awal, kode server unik pada create concurrent, dan gagal insert audit me-rollback metadata serta receipt. Skenario login → upload → submit → approve → unduh berjalan end-to-end |
-| M02 · Revisi, folder, metadata, konkurensi | Upload revisi (termasuk saat current masih `DRAFT`), riwayat versi, folder CRUD (kedalaman maksimal 5), `folder_id` pada upload, PATCH metadata, soft delete dokumen, `POST/GET /users`, cancel approval, riwayat approval, visibilitas approval, audit dokumen dan global, perluasan audit, error mapping | Published v1 tetap terunduh dengan metadata yang ditinjau saat v2 draft/rejected. Draft lama tetap `DRAFT` di riwayat dan tidak bisa diajukan. Submit dengan file atau metadata stale serta delete saat pending ditolak. Owner, pembuat versi, dan pengaju dikecualikan saat review. Cancel membuka kembali draft tanpa mengubah published. Keputusan ganda dan cancel-versus-keputusan menghasilkan satu commit dan satu konflik. Folder delete tidak meninggalkan isi ilegal |
-| M03 · Search dan reliability | Filter dan metadata search pada `GET /documents`, sort, indeks, `/metrics`, laporan read-only object orphan, tes outage readiness, tes shutdown dengan transfer aktif, timeout | Search memproyeksikan versi dan metadata berizin sebelum filter/total. Ukur list, filter, dan total dengan `EXPLAIN (ANALYZE, BUFFERS)`. Prosedur reconciliation read-only dapat dijalankan tanpa menyentuh upload aktif |
-| M04 · Dokumentasi dan rilis | Swagger UI dari spec, Postman diturunkan dari spec, demo seed dan `make demo`, panduan setup dan operasional, job rilis ke GHCR, target rilis v1.0.0 | Reviewer bisa menjalankan demo dari lingkungan bersih. CI memeriksa spec, Postman, dan route tetap sinkron |
+| Milestone | Isi | Demo yang tersedia | Selesai bila |
+| --- | --- | --- | --- |
+| **M01a** · Fondasi dan jalur dokumen | Config, logger, request ID, graceful shutdown, CI dasar, Compose (`migrate`, `init-storage`, `api`, `seed`), migrasi 000001, seed, login/refresh/logout/`/me`, `GET /departments`, upload v1 tanpa folder, list dasar dan detail, kedua unduhan, audit | Login, upload, cek akses lintas departemen, unduh versi sendiri | OPS-01–05, OPS-07, OPS-08, AUTH-01–03, AUTH-05, AUTH-07, AUTH-11, DOC-01–08, DOC-14, SRCH-01 lulus di CI |
+| **M01b** · Approval dan admin | `api/openapi.yaml` untuk semua endpoint M01a dan M01b, direktori approver, submit, tugas, approve, reject, revisi dengan file baru (`SUPERSEDED`), riwayat versi, departemen dan user admin, reset password, limiter login, semaphore hashing | Langkah demo 1–7 di [§20](SYSTEM_DESIGN.md#20-skenario-demo-end-to-end) | AUTH-06, AUTH-08–10, AUTH-12–14, DOC-09, DOC-10, APR-01–06 lulus |
+| **M02** · Folder, metadata, cancel | Folder, `folder_id` pada upload, PATCH metadata, revisi `copy_from_version_no`, soft delete, cancel, riwayat approval, audit dokumen dan global, deteksi pemakaian ulang refresh token | Langkah 8, 9, dan 11 | AUTH-04, DOC-11–13, APR-07–09, FLD-01, FLD-02 lulus |
+| **M03** · Pencarian dan keandalan | Filter, sort, total, indeks berdasarkan pengukuran, `/metrics`, reconciliation read-only, tes shutdown dengan transfer aktif, tes kontrak OpenAPI | Langkah 10 | SRCH-02–04, OPS-06, OPS-10 lulus, plan dan latensi tercatat |
+| **M04** · Rilis | Swagger UI, Postman diturunkan dari spec, `make demo`, `make backup`/`restore-test`, scan image, SBOM, provenance, `cosign`, Dependabot, rilis `v1.0.0` ke GHCR | Seluruh skenario lewat `make demo` | OPS-09 lulus dan Definition of Done terpenuhi |
 
-Fitur yang dikeluarkan dari v1.0 (arsip, `GET /roles`, pemindahan folder, `POST /me/password`) ada di [backlog](docs/post-mvp.md). Lihat juga backlog untuk M05–M08.
+Batas cakupan portofolio: M01a dan M01b sudah cukup menunjukkan alur inti. M03 dan M04 dapat dipersingkat bila waktu terbatas.
+
+## Endpoint per milestone
+
+| Milestone | Endpoint |
+| --- | --- |
+| M01a | `POST /auth/login`, `/auth/refresh`, `/auth/logout`, `GET /me`, `GET /departments`, `POST /documents` (tanpa `folder_id`), `GET /documents` (pagination dan scope), `GET /documents/:id`, kedua download, `/health/*` |
+| M01b | `GET /users`, `GET /users?eligible_approvers=true`, `POST/PATCH /users`, `POST /users/:id/password-reset`, `POST/PATCH /departments`, `POST /documents/:id/versions` (file), `GET /documents/:id/versions`, `POST /documents/:id/submit`, `GET /approvals/tasks`, approve, reject |
+| M02 | `/folders`, `folder_id` pada upload, `PATCH` dan `DELETE /documents/:id`, `copy_from_version_no`, cancel, `GET /documents/:id/approvals`, `GET /documents/:id/audits`, `GET /audit-logs` |
+| M03 | Filter dan sort pada `GET /documents`, `/metrics` |
+| M04 | Swagger UI |
 
 ## Paket kerja
 
-Pilih satu paket per perubahan. Sebelum mulai, ambil kontrak endpoint dari `api/openapi.yaml` (atau [referensi API](docs/reference/api.md) sampai spec tersedia). Untuk paket yang mengubah state, tentukan urutan lock, rollback, audit, dan kasus concurrency. Rekam bukti sesuai [matriks verifikasi](docs/ai/verification.md).
+Satu paket per PR. Sebelum mulai, ambil kontrak dari `api/openapi.yaml` (atau [referensi API](docs/reference/api.md) sampai spec ada) dan tentukan urutan lock, rollback, dan audit untuk setiap mutasi.
 
-| Paket | Perilaku yang dibangun | Bukti penerimaan |
-| --- | --- | --- |
-| M01 / Bootstrap | Konfigurasi, logger, request ID, Gin, pgxpool, storage, DI, graceful shutdown, CI, startup lokal, dan health probe dasar. Tetapkan backend S3 untuk Compose (ADR-003) | Gagal dengan aman pada konfigurasi invalid. Dependensi disposable berhasil dari volume kosong; kegagalan init-db-role, migrate, atau init-bucket menahan API; liveness dan readiness berjalan sebelum seed. SIGTERM menurunkan readiness lalu menutup server. CI menjalankan lint, test, dan build |
-| M01 / Skema dan seed | Migrasi skema inti, grant SQL per objek, role/permission, `cmd/seed` untuk admin dan akun demo dengan dua approver per departemen | Migrasi up/down pada database disposable. Role API dapat insert/select audit dengan update/delete/truncate ditolak. Seed dapat diulang tanpa duplikasi dan menolak berjalan tanpa `SEED_*`. FK pointer versi yang ditunda memungkinkan insert dokumen dan versi pertama dalam satu transaksi |
-| M01 / Identitas | Login dengan throttle, refresh rotation, logout, profil, direktori approver, `PATCH /users/:id`, dan `POST /users/:id/password-reset` | Kredensial invalid dan email tidak ada memberi `401` identik, percobaan berulang memberi `429`. Satu dari dua refresh concurrent berhasil. Setelah logout, refresh dan access token dari sesi itu ditolak. JWT yang masih valid mengikuti perubahan departemen dan izin yang sudah commit. Nonaktif/reset menolak token lama juga setelah reaktivasi |
-| M01 / Upload, approval, unduhan | Upload v1 tanpa folder, receipt, kode server, list dasar dan detail, submit yang membekukan versi, task, approve, reject, streaming berizin, serta audit transaksional | Paksa insert audit gagal dan verifikasi versi serta receipt ikut rollback. Receipt, kode server, dan audit upload teruji pada create concurrent serta retry sesudah respons hilang. Object tetap tersimpan pada commit tidak pasti, batas multipart dan cleanup staging teruji, unduhan berizin cocok checksum. Baca awal gagal memberi error storage dan audit gagal memberi `503 AUDIT_UNAVAILABLE` sebelum byte file. Submit, approve, dan reject menegakkan review independen |
-| M02 / Revisi dan versi | Revisi idempoten (termasuk saat current `DRAFT`), riwayat per versi, PATCH metadata, soft delete dokumen | Nomor versi unik atau conflict bersih. Upload saat pending ditolak. Draft lama tetap `DRAFT` dan tidak bisa diajukan. PATCH stale memberi `409` tanpa perubahan. Edit draft v2 tidak mengubah isi v1 published. Delete saat pending ditolak |
-| M02 / Folder dan user | Folder scoped dengan lock dan kedalaman maksimal 5, `folder_id` pada upload, `POST/GET /users` | FK menolak folder lintas departemen. Race delete/insert aman. Subfolder pada kedalaman 5 memberi `400`. Audit mutasi folder ikut rollback bila gagal |
-| M02 / Approval lanjutan | Cancel, riwayat approval, visibilitas approval, audit dokumen dan global | v1 tetap tersedia saat v2 ditolak. Cancel membuka draft saat approver tidak tersedia. Race cancel versus approve/reject menghasilkan satu audit keputusan. Pihak yang tidak berhak mendapat `404` untuk approval |
-| M03 / Search | Scoped query, metadata filter exact-match, indeks, dan pagination | List, total dan filter memakai field dari versi yang diproyeksikan. Ukur query plan dan latency pada dataset representatif |
-| M03 / Reliability | Laporan orphan read-only, `/metrics`, uji outage terhadap readiness, serta shutdown dengan transfer aktif | Kegagalan storage atau transaksi menghasilkan state yang dapat diperiksa. Readiness bereaksi terhadap dependency outage |
-| M04 / Rilis | Swagger UI, Postman dari spec, demo dan `make demo`, panduan operasional, rilis | Quickstart dan kontrak API tervalidasi dari lingkungan bersih. Tag `v1.0.0` menerbitkan image |
+| Paket | Isi |
+| --- | --- |
+| M01a / Bootstrap | Config dengan validasi, logger, request ID, Gin, pgxpool, klien S3, DI, graceful shutdown, healthcheck, CI dasar |
+| M01a / Skema dan seed | Migrasi 000001 dari `db/schema.sql` dan `db/search.sql`, job `migrate`, `init-storage`, `cmd/seed` |
+| M01a / Identitas | Login, refresh, logout, `/me`, middleware auth dengan lookup actor dan sesi |
+| M01a / Upload dan unduhan | Upload v1 dengan receipt, list dan detail lewat `visible_documents`, unduhan dengan audit |
+| M01b / Kontrak | `api/openapi.yaml` untuk semua endpoint M01a dan M01b, dan `make openapi-check` |
+| M01b / Approval dan revisi | Direktori approver, submit, tugas, approve, reject, revisi file, riwayat versi |
+| M01b / Admin | Departemen, user, role, reset password, aturan admin terakhir dan pindah departemen, limiter login |
+| M02 / Folder dan metadata | Folder, PATCH metadata, revisi salinan, soft delete |
+| M02 / Approval lanjutan | Cancel, riwayat approval, audit dokumen dan global, deteksi pemakaian ulang refresh |
+| M03 / Pencarian | Filter, sort, total, dataset uji, pengukuran, indeks |
+| M03 / Keandalan | Metrik, reconciliation, tes shutdown, tes kontrak |
+| M04 / Rilis | Swagger UI, Postman, demo, backup, supply chain, rilis |
+
+## Definition of Done v1.0
+
+- [ ] Semua kasus di [rencana uji](docs/testing/test-plan.md) lulus di CI pada `master`.
+- [ ] `api/openapi.yaml`, route Gin, dan Postman sinkron (`make openapi-check`).
+- [ ] Controller tidak mengakses DB atau storage langsung, usecase tidak mengimpor Gin, pgx, atau SDK S3.
+- [ ] `make dev`, `make seed`, dan `make demo` berjalan dari clone bersih.
+- [ ] Batasan dan trade-off tertulis di [SYSTEM_DESIGN §19](SYSTEM_DESIGN.md#19-operasional-dan-batasan) dan [ADR](docs/adr/).
+
+Fitur di luar v1.0 ada di [backlog](docs/post-mvp.md).

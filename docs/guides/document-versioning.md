@@ -1,19 +1,46 @@
 # Upload, versi, dan unduhan
 
-Upload awal ke `POST /api/v1/documents` membuat dokumen beserta versi pertama berstatus `DRAFT`. File dibaca melalui API. Desain menerima PDF, JPG/JPEG, PNG, dan DOCX yang lolos pemeriksaan tipe serta konten. Batas file contoh adalah 25 MiB dan dapat disesuaikan lewat [konfigurasi](../reference/configuration.md).
+## Upload dokumen baru
 
-Untuk revisi, kirim multipart dengan field `file` dan header `Idempotency-Key` ke `POST /api/v1/documents/:id/versions`. Gunakan key dan file yang sama bila respons hilang. Gunakan key baru untuk revisi baru. Setiap revisi membuat object MinIO dan nomor versi baru. Dokumen harus aktif dan current version tidak sedang pending approval. Revisi boleh diunggah saat current masih `DRAFT`. Revisi baru menjadi current, dan draft lama tetap `DRAFT` di riwayat tanpa bisa diajukan. Inilah cara memperbaiki file draft yang salah. Gunakan `GET /api/v1/documents/:id/versions` untuk membaca riwayat sesuai izin.
+`POST /api/v1/documents` (multipart) dengan header `Idempotency-Key` membuat dokumen dan versi 1 berstatus `DRAFT`.
+
+- Tipe file: PDF, JPG/JPEG, PNG, DOCX. Isi file harus cocok dengan tipenya. Ukuran default maksimal 25 MiB.
+- Field: `file`, `title`, `description`, `category`, `metadata` (teks JSON objek), dan `folder_id` mulai M02.
+- Bila respons hilang, ulangi dengan key, file, dan field yang sama untuk mendapat hasil awal. Upload baru selalu memakai key baru.
+
+## Revisi
+
+`POST /api/v1/documents/:id/versions` (multipart, `Idempotency-Key`) membuat versi berikutnya.
+
+- Sumber file: `file` baru, atau `copy_from_version_no` (M02) untuk memakai ulang file versi lama tanpa mengunggah lagi. Cara kedua berguna saat hanya metadata yang perlu diperbaiki.
+- Judul, deskripsi, kategori, dan metadata disalin dari versi current, kecuali yang Anda kirim.
+- Ditolak `409 DOCUMENT_PENDING_APPROVAL` selama versi current sedang ditinjau.
+- Bila versi current masih `DRAFT`, draft itu menjadi `SUPERSEDED`. Ini cara memperbaiki file draft yang salah.
 
 | Peristiwa | Current | Published |
 | --- | --- | --- |
-| Upload v1 | v1 `DRAFT` | Kosong |
-| Ajukan v1 | v1 `PENDING_APPROVAL` | Kosong |
-| Setujui v1 | v1 `APPROVED` | v1 |
-| Upload revisi | v2 `DRAFT` | v1 |
-| Tolak revisi v2 | v2 `REJECTED` | v1 |
-| Upload revisi baru saat v2 masih `DRAFT` (file v2 salah) | v3 `DRAFT`, v2 tetap `DRAFT` di riwayat dan tidak bisa diajukan | v1 |
-| Setujui v3 | v3 `APPROVED` | v3 |
+| Upload v1 | v1 `DRAFT` | — |
+| Ajukan dan setujui v1 | v1 `APPROVED` | v1 |
+| Upload v2 | v2 `DRAFT` | v1 |
+| File v2 salah, upload v3 | v3 `DRAFT`, v2 `SUPERSEDED` | v1 |
+| Ajukan v3, ditolak | v3 `REJECTED` | v1 |
+| Revisi v4, disetujui | v4 `APPROVED` | v4 |
 
-`GET /api/v1/documents/:id/download` mengunduh versi published dan memerlukan permission `documents.download`. Untuk memilih nomor versi, gunakan `GET /api/v1/documents/:id/versions/:versionNo/download`. Scope departemen dan izin melihat versi tetap berlaku. Jika dokumen tidak terlihat atau versi spesifik tidak berizin untuk dilihat, hasilnya `404 DOCUMENT_NOT_FOUND`. Tindakan unduh yang dilarang pada resource yang terlihat menghasilkan `403`. Jika actor berizin meminta unduhan default tetapi belum ada published version, hasilnya `409 DOCUMENT_NOT_PUBLISHED`. Lihat [referensi error](../reference/errors.md).
+Riwayat: `GET /api/v1/documents/:id/versions`, hanya versi yang boleh Anda lihat.
 
-Setiap versi menyimpan file dan isinya sendiri: judul, deskripsi, kategori, dan metadata. Upload revisi menyalin isi itu dari current, kecuali field yang Anda kirim bersama file. PATCH mengubah isi versi current `DRAFT`. Kirim versi dan revision yang dibaca sebelum mengedit. Jika `409 VERSION_CONFLICT`, baca detail terbaru sebelum mencoba lagi. Saat current pending, batalkan pengajuan sebelum mengedit. Saat current sudah diputuskan, buat revisi baru. Binary tidak pernah berubah, dan isi versi membeku sejak diajukan. Batasan v1.0: metadata versi yang sudah diputuskan hanya berubah lewat upload file baru. Detail current draft mengembalikan `draft_revision` milik versi itu. Nilainya mulai dari `1` untuk setiap versi baru dan bertambah setelah PATCH efektif atau cancel. Respons replay upload mengulangi revision hasil awal. Baca detail sebelum mengajukan draft yang telah berubah. Viewer melihat isi versi published, yang sama persis dengan yang disetujui. Lihat [folder dan metadata](folders-and-metadata.md) dan [alur approval](approval-workflow.md).
+## Edit metadata draft
+
+`PATCH /api/v1/documents/:id` mengubah judul, deskripsi, kategori, atau metadata versi current `DRAFT`.
+
+- Wajib menyertakan `version_id` dan `draft_revision` dari detail yang Anda baca. Bila orang lain mengubahnya lebih dulu: `409 VERSION_CONFLICT`. Baca ulang lalu terapkan perubahan Anda.
+- Saat versi sedang ditinjau, batalkan pengajuan dulu. Saat versi sudah diputuskan, buat revisi.
+- Setiap versi menyimpan isinya sendiri. Viewer melihat isi versi published yang sama persis dengan yang disetujui.
+
+## Unduhan
+
+| Endpoint | Mengunduh |
+| --- | --- |
+| `GET /api/v1/documents/:id/download` | Versi published. Belum ada: `409 DOCUMENT_NOT_PUBLISHED` |
+| `GET /api/v1/documents/:id/versions/:versionNo/download` | Versi tertentu yang boleh Anda lihat |
+
+Butuh permission `documents.download`. Setiap unduhan dicatat di audit sebelum file dikirim. Bila audit gagal, Anda mendapat `503 AUDIT_UNAVAILABLE` dan bisa mengulang. Lihat [referensi error](../reference/errors.md).

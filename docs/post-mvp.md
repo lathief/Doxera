@@ -1,26 +1,21 @@
 # Backlog setelah v1.0
 
-Rencana berikut berasal dari [roadmap desain](../SYSTEM_DESIGN.md#19-roadmap--definition-of-done). Milestone v1.0 ada di [roadmap](../ROADMAP.md).
-
-| Milestone | Arah pengembangan | Hal yang perlu dibuktikan |
+| Milestone | Arah | Yang perlu dibuktikan |
 | --- | --- | --- |
-| M05 | Notifikasi email asinkron dengan outbox dan worker | Pengiriman dapat dipulihkan setelah restart atau gagal sementara |
-| M06 | OCR dan indexing hasil ekstraksi dengan PostgreSQL FTS | Scope departemen dan visibilitas versi berlaku juga pada hasil OCR |
-| M07 | Retention, archive, dan purge job, termasuk retention `audit_logs` dan `upload_receipts` | Legal hold mencegah penghapusan dan keputusan purge dapat diaudit |
-| M08 | Tanda tangan digital melalui provider | Status dan callback dapat diverifikasi sesuai kontrak provider |
+| M05 | Notifikasi email asinkron dengan outbox dan worker | Pengiriman pulih setelah restart atau gagal sementara |
+| M06 | OCR dan indexing isi file dengan PostgreSQL FTS | Scope departemen dan visibilitas versi berlaku pada hasil OCR |
+| M07 | Retention, arsip, dan purge, termasuk `audit_logs`, `upload_receipts`, dan object | Legal hold mencegah penghapusan, purge tercatat di audit |
+| M08 | Tanda tangan digital lewat provider | Status dan callback dapat diverifikasi |
 
-## Fitur yang dikeluarkan dari v1.0
+## Ditunda dari v1.0
 
-Fitur berikut sempat dipertimbangkan untuk v1.0 dan dipindahkan ke backlog agar cakupan portofolio tetap realistis. Tidak ada kolom, route, atau izin untuknya pada skema v1.0.
-
-| Fitur | Catatan rancangan |
+| Fitur | Catatan |
 | --- | --- |
-| Arsip dan unarchive dokumen | Perlu kolom `archived_at`, route `POST /documents/:id/archive` dan `/unarchive`, serta aturan di list/search dan folder kosong. Soft delete tetap tersedia di v1.0 |
-| `GET /roles` | Role v1.0 berasal dari seed dan ditetapkan lewat `role_codes` pada `POST/PATCH /users` |
-| Pemindahan folder | Perlu `PATCH /folders/:id` dengan `parent_id`, lock dua folder, pencegahan siklus, dan pemeriksaan kedalaman maksimal 5 |
-| `POST /me/password` | Ganti password oleh user sendiri dengan password lama. Menaikkan `auth_version` dan mencabut semua sesi, sama seperti reset admin |
-| Revisi metadata tanpa file baru | Perlu mengubah aturan `object_key` unik per versi atau menyimpan metadata per versi. Di v1.0 perubahan metadata versi yang sudah diputuskan hanya lewat upload file baru |
-| Status draft yang tergantikan | Draft lama tetap `DRAFT` di riwayat setelah upload revisi. Status `SUPERSEDED` dapat ditambahkan bila riwayat terlalu membingungkan |
-| Throttle login lintas instance | Throttle v1.0 hanya di memori per instance. Versi bersama dapat memakai PostgreSQL atau Redis |
-| Ganti nama konfigurasi storage | Backend Compose dipilih di M01 (ADR-003). Mengganti nama `MINIO_*` menjadi `S3_*` ditunda agar tidak mengubah kontrak konfigurasi di tengah v1.0 |
-| `Idempotency-Key` opsional dan purge receipt | Melonggarkan retry dan menghapus receipt setelah TTL mengurangi gesekan dan pertumbuhan tabel, tetapi mengubah jaminan bahwa retry selalu kembali ke hasil awal |
+| Ganti password oleh user sendiri | `POST /me/password` dengan password lama, mencabut sesi lain |
+| Arsip dokumen | Status terpisah dari soft delete, dengan aturan di pencarian dan folder |
+| Pemindahan folder | Lock dua folder, pencegahan siklus, dan pemeriksaan kedalaman |
+| `GET /roles` dan role kustom | Role v1.0 tetap dari seed |
+| Transfer kepemilikan dokumen | Saat ini manager departemen melanjutkan bila owner pergi |
+| Limiter login lintas instance | Pindah dari memori ke PostgreSQL atau Redis |
+| `Idempotency-Key` opsional dan purge receipt | Mengurangi gesekan dan pertumbuhan tabel, tetapi melemahkan jaminan retry |
+| Presigned URL untuk unduhan | Mengurangi trafik API, tetapi audit tidak lagi menjamin unduhan terjadi |

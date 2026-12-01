@@ -1,0 +1,19 @@
+# Secrets dan konfigurasi lokal
+.env
+.env.*
+!.env.example
+
+# Konfigurasi IDE/agent lokal
+.kiro/
+.vscode/
+.idea/
+
+# Build dan hasil tes
+/bin/
+/dist/
+/tmp/
+*.out
+coverage.*
+
+# Backup lokal
+/backups/

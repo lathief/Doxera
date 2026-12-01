@@ -1,19 +1,21 @@
 # Kontribusi
 
-Doxera masih tahap rancangan dan belum memiliki kode. Kontribusi saat ini berupa perbaikan dokumentasi dan desain. Kode dimulai dari paket pertama di [paket kerja](ROADMAP.md#paket-kerja).
+## Alur kerja
 
-## Sebelum mengubah
+1. Pilih satu paket dari [roadmap](ROADMAP.md#paket-kerja). Satu paket, satu PR, commit mengikuti [Conventional Commits](https://www.conventionalcommits.org/).
+2. Tulis deskripsi task: perilaku, route, aturan bisnis, perubahan skema, error, dan tes yang membuktikan.
+3. Untuk endpoint baru atau yang berubah: ubah `api/openapi.yaml`, lalu handler dan tes. Swagger UI dan Postman diturunkan dari spec.
+4. Untuk perubahan skema: ubah `db/schema.sql` atau `db/search.sql`, tambah pemeriksaan di `db/design-checks.sql` bila ada invarian baru, lalu buat migrasi bernomor dengan up/down.
+5. Sebelum merge: `make check` dan satu alur end-to-end.
 
-- Baca [desain sistem](SYSTEM_DESIGN.md), [roadmap](ROADMAP.md), [indeks dokumentasi](docs/README.md), dan [panduan agent](AGENTS.md).
-- Pilih satu paket per perubahan dari [paket kerja di roadmap](ROADMAP.md#paket-kerja).
-- Gunakan data sintetis. Jangan commit secret, dokumen nyata, atau kredensial. `.env` tidak boleh di-commit, gunakan [`.env.example`](.env.example) sebagai template.
+## Aturan
 
-## Aturan perubahan
+- Arah dependensi controller → usecase → port. SQL hanya di `repository/postgres`, operasi storage hanya di `storage/s3`.
+- Jangan melonggarkan scope departemen demi membuat tes lolos.
+- Setiap mutasi menjawab dua pertanyaan: perlu transaksi apa, dan audit apa.
+- Object storage immutable. Jangan menimpa versi lama.
+- Query terparameter, `context.Context` diteruskan, error bertipe.
+- Jangan menambah Redis, broker, atau library besar tanpa ADR.
+- Gunakan data sintetis. `.env` tidak pernah di-commit, salin dari [`.env.example`](.env.example).
 
-- Perubahan kontrak HTTP, skema, atau policy akses harus disebarkan ke [referensi API](docs/reference/api.md), [error](docs/reference/errors.md), [database](docs/reference/database.md), panduan terkait, [Postman](docs/postman/README.md), dan [matriks verifikasi](docs/ai/verification.md).
-- Catat keputusan baru di [catatan keputusan](docs/ai/decisions.md) dan hasil kerja di [worklog](docs/ai/worklog.md): berkas yang berubah, perintah yang benar-benar dijalankan, hasilnya, dan yang belum diverifikasi.
-- Setelah kode ada: jalankan `gofmt`, `go vet ./...`, `go test ./...`, dan `go build ./cmd/api`. Pakai database dan bucket disposable untuk tes integrasi.
-
-## Keamanan
-
-Lihat [pelaporan keamanan](SECURITY.md). Jangan membuka isu publik berisi kerentanan.
+Laporan keamanan lewat [SECURITY.md](SECURITY.md).

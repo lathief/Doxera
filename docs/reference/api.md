@@ -1,104 +1,99 @@
-# Referensi API HTTP
+# Referensi API
 
-> Kontrak rancangan v1.0 berdasarkan [REST API Design](../../SYSTEM_DESIGN.md#13-rest-api-design). Belum ada implementasi. Kontrak HTTP utama akan berupa `api/openapi.yaml`, ditulis di M01 sebelum handler. Sampai berkas itu ada, halaman ini adalah rujukan. Setelahnya, halaman ini menjadi ringkasan naratif dan aturan lintas endpoint, sedangkan field dan skema mengikuti spec. Pembagian endpoint per milestone ada di [§13.5.1](../../SYSTEM_DESIGN.md#1351-pembagian-endpoint-per-milestone).
+Ringkasan kontrak HTTP v1.0. Setelah `api/openapi.yaml` dibuat (M01b), spec itu menjadi sumber field dan skema, dan halaman ini hanya memuat aturan lintas endpoint. Permission per endpoint ada di [SYSTEM_DESIGN §13](../../SYSTEM_DESIGN.md#13-rest-api-design), dan pembagian per milestone di [roadmap](../../ROADMAP.md#endpoint-per-milestone).
 
-Endpoint bisnis menggunakan prefix `/api/v1`. Panduan ini memakai `/health/live`, `/health/ready`, dan `/swagger/index.html` pada root server sebagai konvensi untuk route operasional. Semua route masih target rancangan.
+## Aturan umum
 
-Kirim `Authorization: Bearer <access_token>` untuk endpoint terproteksi. Gunakan `application/json` untuk body JSON dan `multipart/form-data` untuk upload. ID resource memakai UUID. `:versionNo` adalah nomor versi positif pada dokumen terkait.
+- Prefix `/api/v1`. Route `/health/*` dan `/swagger/*` di root server.
+- `Authorization: Bearer <access_token>`. JSON, kecuali upload `multipart/form-data`. ID berupa UUID. Waktu dalam RFC 3339 UTC.
+- Setiap respons membawa header `X-Request-ID` dan field `request_id` yang sama. Client boleh mengirim `X-Request-ID` sendiri (maksimal 100 karakter ASCII tercetak).
+- Sukses: `{"data": ..., "request_id": "..."}`. Error: lihat [referensi error](errors.md).
 
-## Identitas dan direktori
+## Pagination
 
-| Metode | Path relatif ke `/api/v1` | Kontrak |
+Berlaku untuk semua endpoint list: `/documents`, `/documents/:id/versions`, `/documents/:id/approvals`, `/documents/:id/audits`, `/approvals/tasks`, `/users`, `/departments`, `/folders`, `/audit-logs`.
+
+- Query `page` (≥ 1, default 1) dan `limit` (1–100, default 20). Di luar rentang: `400 VALIDATION_ERROR`.
+- `page` melebihi jumlah halaman mengembalikan `data: []` dengan `meta` yang benar.
+- Respons: `{"data": [...], "meta": {"page", "limit", "total", "total_pages"}, "request_id"}`.
+
+## DTO utama
+
+| DTO | Field |
+| --- | --- |
+| `TokenPair` (login, refresh) | `access_token`, `access_token_expires_at`, `refresh_token`, `refresh_token_expires_at` |
+| `Me` | `id`, `email`, `full_name`, `department` (`id`, `code`, `name`), `roles[]`, `permissions[]` |
+| `DocumentSummary` (list) | `id`, `code`, `title`, `category`, `folder_id`, `owner_id`, `latest_version_id`, `latest_version_no`, `latest_status`, `draft_revision` (hanya bila current `DRAFT` terlihat), `has_published`, `created_at` |
+| `DocumentDetail` | `DocumentSummary` + `description`, `metadata`, `department_id`, `published_version_no` |
+| `Version` | `id`, `version_no`, `status`, `title`, `category`, `original_filename`, `mime_type`, `size_bytes`, `sha256`, `created_by`, `created_at` |
+| `ApprovalTask` | `id`, `document_id`, `document_code`, `version_id`, `version_no`, `submitted_by`, `submit_message`, `created_at`, `review_snapshot` (`title`, `description`, `category`, `metadata`, `sha256` dari versi yang dibekukan) |
+| `Approval` | `id`, `version_no`, `status`, `approver_id`, `submitted_by`, `submit_message`, `decision_comment`, `decided_by`, `decided_at`, `created_at` |
+| `Folder` | `id`, `parent_id`, `name`, `depth`, `created_at`. List berupa daftar datar, client menyusun pohon dari `parent_id` |
+| `User` | `id`, `email`, `full_name`, `department_id`, `is_active`, `role_codes[]` |
+| `Department` | `id`, `code`, `name` |
+| `AuditEntry` | `id`, `actor_id`, `action`, `resource_type`, `resource_id`, `document_id`, `details`, `request_id`, `created_at` |
+
+## Identitas dan admin
+
+| Endpoint | Body | Respons |
 | --- | --- | --- |
-| POST | `/auth/login` | Email dan password. Email tidak ada, password salah, dan akun nonaktif memberi `401 INVALID_CREDENTIALS` yang identik. Gagal berulang untuk kombinasi IP dan email memberi `429 LOGIN_RATE_LIMITED`. Antrean hashing penuh memberi `503 SERVICE_BUSY` |
-| POST | `/auth/refresh` | Refresh session valid dan rotasi token |
-| POST | `/auth/logout` | Cabut sesi `sid` dari access JWT bearer. Body kosong, respons `204` |
-| GET | `/me` | Profil actor yang terautentikasi |
-| GET | `/departments` | Daftar departemen untuk user terautentikasi |
-| GET | `/users` | Daftar user dengan filter departemen melalui `users.read` |
-| GET | `/users?eligible_approvers=true` | Dengan `approvals.submit`, daftar approver aktif satu departemen. Hanya `id` dan `full_name` |
-| POST | `/users` | Buat user dengan `users.manage` |
-| PATCH | `/users/:id` | Ubah user, status atau role dengan `users.manage` |
-| POST | `/users/:id/password-reset` | Admin menetapkan password baru dengan body `{"new_password": "..."}`. Respons `204`. Mencabut semua sesi dan menolak JWT lama |
-
-Role v1.0 berasal dari seed dan ditetapkan lewat `role_codes`. `GET /roles` dan ganti password oleh user sendiri (`POST /me/password`) ada di [backlog](../post-mvp.md). Password minimal 12 dan maksimal 128 karakter dan tidak boleh sama dengan email.
-
-Mode `eligible_approvers` memakai departemen actor dan mengecualikan actor sendiri. Filter departemen dari client ditolak. Daftar berpaginasi dan berurutan menurut nama lalu ID. Daftar bersifat umum per departemen. Saat submit, server memeriksa kandidat terhadap owner dan pembuat versi dokumen.
-
-Refresh mengganti hash pada row sesi yang sama. Logout berulang aman dan tetap terbatas pada satu sesi. Setelah logout, access token dari sesi itu ditolak `401` pada request berikutnya. Nonaktifkan akun atau reset password mencabut semua refresh session dan membuat JWT lama ditolak, termasuk setelah reaktivasi. Lihat [autentikasi](../guides/authentication.md) untuk rotasi dan cakupan hak akses. DTO pengelolaan user dan field filter direktori perlu dikonfirmasi saat implementasi.
+| `POST /auth/login` | `email`, `password` | `200 TokenPair`. `401 INVALID_CREDENTIALS` identik untuk semua penyebab. `429 LOGIN_RATE_LIMITED`. `503 SERVICE_BUSY` |
+| `POST /auth/refresh` | `refresh_token` | `200 TokenPair`. Token lama dipakai lagi setelah 30 detik mencabut sesi |
+| `POST /auth/logout` | — | `204`, termasuk bila diulang |
+| `GET /me` | — | `200 Me` |
+| `GET /departments` | — | `200 Department[]` |
+| `POST /departments`, `PATCH /departments/:id` | `code`, `name` | `201`/`200 Department`. `409 DEPARTMENT_CODE_CONFLICT` |
+| `GET /users` | query `department_id`, `is_active` | `200 User[]` |
+| `GET /users?eligible_approvers=true` | — | `200` berisi `id` dan `full_name` saja. Filter departemen ditolak `400` |
+| `POST /users` | `email`, `full_name`, `password`, `department_id`, `role_codes` | `201 User`. `409 EMAIL_ALREADY_EXISTS` |
+| `PATCH /users/:id` | `full_name`, `department_id`, `is_active`, `role_codes` (semua opsional) | `200 User`. `409 LAST_ADMIN`, `409 USER_HAS_ACTIVE_WORK` |
+| `POST /users/:id/password-reset` | `new_password` | `204`. Semua sesi user dicabut |
 
 ## Folder
 
-| Metode | Path | Kontrak |
+| Endpoint | Body | Respons |
 | --- | --- | --- |
-| GET | `/folders` | Daftar atau tree folder dalam scope |
-| POST | `/folders` | Buat folder |
-| GET | `/folders/:id` | Detail folder yang terlihat |
-| PATCH | `/folders/:id` | Ubah nama folder. Pemindahan folder (`parent_id`) ada di [backlog](../post-mvp.md) |
-| DELETE | `/folders/:id` | Soft delete folder kosong. Folder berisi mengembalikan `409 FOLDER_NOT_EMPTY` |
-
-Kedalaman folder maksimal 5 level. Membuat subfolder di level 5 memberi `400 VALIDATION_ERROR`. Endpoint folder tersedia mulai M02. Pada M01, upload tidak menerima `folder_id`.
+| `GET /folders`, `GET /folders/:id` | — | `200 Folder[]` / `Folder` |
+| `POST /folders` | `name`, `parent_id` (opsional) | `201 Folder`. `409 FOLDER_NAME_CONFLICT`. Level 6: `400` |
+| `PATCH /folders/:id` | `name` | `200 Folder` |
+| `DELETE /folders/:id` | — | `204`. `409 FOLDER_NOT_EMPTY` |
 
 ## Dokumen dan versi
 
-| Metode | Path | Kontrak |
+| Endpoint | Body | Respons |
 | --- | --- | --- |
-| POST | `/documents` | Buat dokumen dan draft v1, multipart dengan `Idempotency-Key` wajib |
-| GET | `/documents` | List, search, filter, dan pagination dalam scope |
-| GET | `/documents/:id` | Detail serta informasi current dan published sesuai izin |
-| PATCH | `/documents/:id` | Ubah title, description, category, dan metadata pada baris versi current `DRAFT` dengan `version_id` dan `draft_revision` wajib. Pasangan stale menghasilkan `409 VERSION_CONFLICT`. Current pending menghasilkan `409 DOCUMENT_PENDING_APPROVAL`. Current terminal menghasilkan `409 INVALID_APPROVAL_STATE` |
-| DELETE | `/documents/:id` | Soft delete. Approval pending menghasilkan `409 DOCUMENT_PENDING_APPROVAL` |
-| POST | `/documents/:id/versions` | Tambah file revisi, multipart dengan `Idempotency-Key` wajib. Diizinkan saat current `DRAFT`, `APPROVED`, atau `REJECTED`. Current `PENDING_APPROVAL` memberi `409 DOCUMENT_PENDING_APPROVAL` |
-| GET | `/documents/:id/versions` | Riwayat versi yang boleh dilihat actor |
-| GET | `/documents/:id/download` | Streaming versi published. Memerlukan `documents.download`. `409 DOCUMENT_NOT_PUBLISHED` jika actor berizin tetapi belum ada versi published |
-| GET | `/documents/:id/versions/:versionNo/download` | Streaming versi tertentu sesuai izin. Memerlukan `documents.download` dan izin melihat versi itu |
+| `POST /documents` | Header `Idempotency-Key`. Multipart: `file`, `title`, `description`, `category`, `metadata` (teks JSON objek), `folder_id` (M02) | `201 DocumentDetail` |
+| `GET /documents` | Query filter: lihat [pencarian](../guides/searching-documents.md) | `200 DocumentSummary[]` |
+| `GET /documents/:id` | — | `200 DocumentDetail` |
+| `PATCH /documents/:id` | `version_id`, `draft_revision`, lalu `title`, `description`, `category`, `metadata` (opsional, `metadata` mengganti seluruh objek) | `200 DocumentDetail`. `409 VERSION_CONFLICT`, `DOCUMENT_PENDING_APPROVAL`, `INVALID_APPROVAL_STATE` |
+| `DELETE /documents/:id` | — | `204`. `409 DOCUMENT_PENDING_APPROVAL` |
+| `POST /documents/:id/versions` | Header `Idempotency-Key`. Multipart: `file` atau `copy_from_version_no` (M02), plus field bisnis opsional | `201 DocumentDetail`. `409 DOCUMENT_PENDING_APPROVAL` |
+| `GET /documents/:id/versions` | — | `200 Version[]`, hanya versi yang terlihat, urut `version_no` menurun |
+| `GET /documents/:id/download` | — | Stream versi published. `409 DOCUMENT_NOT_PUBLISHED` |
+| `GET /documents/:id/versions/:versionNo/download` | — | Stream versi tersebut |
 
-`POST /documents` menerima `file`, `title`, `description`, `folder_id` opsional, `category`, dan `metadata` sebagai teks JSON berupa objek dengan value string (maksimal 20 key, key 80 karakter, value 500 karakter). `POST /documents/:id/versions` menerima `file` dan boleh menyertakan field yang sama. Field yang tidak dikirim disalin dari versi current. Setiap versi menyimpan judul dan metadata sendiri. Lihat [folder dan metadata](../guides/folders-and-metadata.md) serta [filter pencarian](../guides/searching-documents.md).
+**Idempotency-Key:** 1–128 karakter ASCII tercetak tanpa spasi, case-sensitive, per actor dan per operasi (`create` atau dokumen target). Key dan isi sama: `201` dengan hasil awal. Key sama dengan isi berbeda: `409 UPLOAD_IDEMPOTENCY_CONFLICT`. Upload logis baru memakai key baru.
 
-Upload awal membuat kode seperti `DOX-000001` di server. Kode tetap pada revisi. Draft lama yang tergantikan revisi baru tetap `DRAFT` di riwayat dan tidak dapat diajukan. Untuk kedua endpoint upload, gunakan `Idempotency-Key` 1–128 karakter ASCII tercetak tanpa spasi. Scope key adalah actor dan `create` atau `document:<uuid>`. Batas file dan seluruh body multipart berlaku terpisah. Slot upload penuh menghasilkan `429 UPLOAD_CAPACITY_EXCEEDED`. Key dibandingkan secara case-sensitive per actor dan scope operasi. Ulangi key dan isi yang sama untuk mendapat `201` dengan hasil awal. Key yang sama dengan isi berbeda menghasilkan `409 UPLOAD_IDEMPOTENCY_CONFLICT`. Validasi akses terkini tetap berlaku saat retry.
+**Unduhan sukses:** `200` dengan `Content-Type` sesuai file, `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, dan `ETag` berupa `sha256`.
 
-## Persetujuan
+## Approval
 
-| Metode | Path | Kontrak |
+| Endpoint | Body | Respons |
 | --- | --- | --- |
-| POST | `/documents/:id/submit` | Ajukan current draft memakai `version_id`, `draft_revision`, `approver_id`, dan `message` opsional |
-| GET | `/approvals/tasks` | Daftar tugas yang ditugaskan kepada actor, beserta `version_id`, `version_no`, dan `review_snapshot` sesuai izin. `review_snapshot` adalah judul, deskripsi, kategori, metadata, dan `sha256` dari versi yang ditinjau, yang dibekukan sejak submit |
-| GET | `/documents/:id/approvals` | Riwayat persetujuan dokumen. Hanya request yang terlihat oleh actor |
-| POST | `/approvals/:id/approve` | Putuskan request pending dengan approve |
-| POST | `/approvals/:id/reject` | Putuskan request pending dengan `reason` |
-| POST | `/approvals/:id/cancel` | Dengan `approvals.cancel` dan scope yang sesuai, batalkan request pending dengan `reason` |
+| `POST /documents/:id/submit` | `version_id`, `draft_revision`, `approver_id`, `message` (opsional) | `201 Approval`. `409 VERSION_CONFLICT`, `APPROVER_NOT_ELIGIBLE` |
+| `GET /approvals/tasks` | query `status` (default `PENDING`) | `200 ApprovalTask[]` milik actor |
+| `GET /documents/:id/approvals` | — | `200 Approval[]`, hanya request yang terlihat |
+| `POST /approvals/:id/approve` | — | `200 Approval` |
+| `POST /approvals/:id/reject` | `reason` (1–1000 karakter) | `200 Approval` |
+| `POST /approvals/:id/cancel` | `reason` (1–1000 karakter) | `200 Approval`, versi kembali `DRAFT` |
 
-Submit wajib menyertakan `version_id` dari `latest_version_id` dan `draft_revision` dari respons draft yang sama. Ketika salah satu sudah berubah, baca ulang isi draft setelah `409 VERSION_CONFLICT` sebelum mengirim ulang. Pengaju, owner dokumen, dan pembuat versi dikecualikan pada submit, approve, dan reject. State selain `DRAFT` tetap mengikuti aturan approval. Field HTTP `reason` dipakai sebagai alasan penolakan. Model database menyimpan komentar pada `approval_requests.comment`. Cancel sukses memberi `200`, menandai request `CANCELLED`, mengembalikan version ke `DRAFT`, dan mempertahankan versi published. Alasan cancel dicatat pada audit. Request approval hanya terlihat oleh pengaju, approver yang ditugaskan, manager departemen, dan admin. Pihak lain, termasuk approver lama yang request-nya `CANCELLED`, menerima `404 NOT_FOUND`. `403 APPROVAL_NOT_ASSIGNED` hanya untuk pihak yang terlihat tetapi bukan approver yang ditugaskan.
+Keputusan kedua: `409 APPROVAL_ALREADY_DECIDED`. Pihak yang tidak terlihat: `404 NOT_FOUND`. Terlihat tetapi bukan approver yang ditugaskan: `403 APPROVAL_NOT_ASSIGNED`.
 
-## Audit dan route operasional
+## Audit dan operasional
 
-| Metode | Path | Kontrak |
-| --- | --- | --- |
-| GET | `/api/v1/documents/:id/audits` | Audit dokumen dengan izin khusus |
-| GET | `/api/v1/audit-logs` | Audit lintas dokumen untuk admin. Berpaginasi (`page`, `limit` maksimum 100) dengan filter `actor_id`, `action`, `resource_type`, `from`, `to`. Urutan `created_at DESC, id DESC`. Endpoint audit dokumen memakai pagination yang sama |
-| GET | `/health/live` | Liveness proses |
-| GET | `/health/ready` | Readiness PostgreSQL dan MinIO. Hasil di-cache 5 detik. Turun ke `503` saat shutdown |
-| GET | `/swagger/index.html` | Swagger UI dari `api/openapi.yaml` bila diizinkan |
-| GET | `/metrics` | Metrik Prometheus (M03). Hanya dari jaringan internal |
-
-## Respons
-
-Contoh dokumen baru dengan status `201 Created`.
-
-```json
-{
-  "data": {
-    "id": "2d3c0e74-a4d3-4286-a89d-01fba9a72b15",
-    "code": "DOX-000001",
-    "title": "Vendor Contract 2026",
-    "latest_version_id": "3fb70443-8a54-4e65-b8b9-2fb4be9d4211",
-    "latest_version_no": 1,
-    "latest_status": "DRAFT",
-    "draft_revision": 1,
-    "published_version_no": null
-  },
-  "request_id": "req-example"
-}
-```
-
-Setiap respons memuat `request_id` dan header `X-Request-ID` yang sama, sejak M01. Client boleh mengirim `X-Request-ID` sendiri (maksimal 100 karakter ASCII tercetak), selain itu server membuatnya. Pada list dan detail, `latest_version_id`, `latest_version_no`, dan `latest_status` memilih current jika actor boleh melihatnya, lalu published sebagai fallback. `draft_revision` hanya disertakan jika proyeksi menampilkan current draft, termasuk respons upload dan PATCH draft. Judul, deskripsi, kategori, dan metadata selalu berasal dari versi yang diproyeksikan. Versi yang sudah diajukan tidak berubah sejak submit, sehingga viewer melihat isi versi published yang sama dengan yang disetujui, meskipun draft revisi sedang diedit. Riwayat dan unduhan versi spesifik mengecek izin per versi dalam scope dokumen aktif. Assigned approver historis masih dapat melihat versi yang ditugaskan dan berizin meski proyeksi detail kosong. List paginated memakai `data` sebagai array dan `meta` berisi `page`, `limit`, `total`, dan `total_pages`. Respons `204` untuk soft delete atau logout tidak memiliki body. Download sukses menunggu commit `DOCUMENT_DOWNLOAD_STARTED` setelah pembacaan awal. Audit gagal atau hasil commit belum pasti menghasilkan `503 AUDIT_UNAVAILABLE` tanpa byte file. Setelah commit, API mengirim file melalui stream dengan `Content-Type` sesuai file dan `Content-Disposition: attachment`. Resource tidak ada atau tidak terlihat menghasilkan `404`. Tindakan terlarang pada resource yang terlihat menghasilkan `403`. Lihat [referensi error](errors.md) untuk envelope kegagalan dan urutan pemeriksaan.
+| Endpoint | Respons |
+| --- | --- |
+| `GET /documents/:id/audits` | `200 AuditEntry[]`, urut terbaru |
+| `GET /audit-logs` | `200 AuditEntry[]`. Filter `actor_id`, `action`, `resource_type`, `department_id`, `from`, `to` |
+| `GET /health/live` | `200` |
+| `GET /health/ready` | `200` atau `503`, body `{"status", "checks": {"database", "schema", "storage"}}` |
